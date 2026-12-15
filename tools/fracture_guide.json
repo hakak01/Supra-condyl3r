@@ -1,0 +1,8 @@
+{
+  "_note": "Owner's fracture lines (mm), read from docs/medial_column_grid.png. Posteromedial spike belongs to humerus_distal.",
+  "main_line_z": 88.5,
+  "spike_top_z": 101.5,
+  "spike_lateral_x_by_z": [[89, 15], [91, 15.5], [92.5, 16], [95, 17], [97, 16.5], [98.5, 15], [100, 15.5], [101.5, 16]],
+  "spike_front_y_by_z": [[90, 60], [91, 61], [94, 62], [98, 64], [101.5, 66]],
+  "medial_zone_x_max": 18
+}

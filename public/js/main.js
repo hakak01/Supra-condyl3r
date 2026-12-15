@@ -23,7 +23,7 @@ async function gunzip(buf) {
   return gunzipSync(new Uint8Array(buf));
 }
 
-const state = { view: 0, obl: 0, shots: 0, wireMm: 1.6, apAng: 35, latAng: 0 };
+const state = { view: 0, obl: 0, shots: 0, wireMm: 1.6, apAng: 35, latAng: 0, ghost: 0.25 };
 const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // ---------- scene ----------
@@ -212,7 +212,11 @@ async function main() {
     if (e.code === 'KeyD' && $('score').hidden) drillOnce();
   });
   $('invert').onchange = e => { drr.invert = e.target.checked; drr.reprocess(); monitor.imageUpdated(); };
-  $('skin').onchange = e => { meshes.skin.visible = e.target.checked; };
+  $('skin').onchange = e => { // ghost = see-through; full = normal opaque skin (bones and wire inside hidden); off
+    const m = e.target.value, full = m === 'full';
+    meshes.skin.visible = m !== 'off';
+    skinMat.transparent = !full; skinMat.depthWrite = full; skinMat.opacity = full ? 1 : state.ghost; skinMat.needsUpdate = true;
+  };
   $('wired').onchange = e => { state.wireMm = +e.target.value; if (logic.active && !logic.active.locked) logic.active.diam = state.wireMm; refreshUI(); };
   $('nerve').onchange = e => { meshes[NERVE].visible = e.target.checked; };
   // wire controls

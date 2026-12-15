@@ -34,10 +34,10 @@ export function setupMR(app) {
     v.fromBufferAttribute(sp, i).sub(ctx.iso);
     if (Math.hypot(v.dot(SH), v.dot(PO)) < TOP_R_MM) topMm = Math.max(topMm, v.dot(LA));
   }
-  let skinMat = null; meshes.skin.traverse(o => { if (o.isMesh) skinMat = o.material; });
+  const SKIN = ['ghost', 'full', 'off'], setSkin = m => { $('skin').value = m; $('skin').dispatchEvent(new Event('change')); };
 
   const mr = { active: false, frames: 0, msg: '', err: '', boxStep: -1, corners: [], needOut: false, key: 'none',
-    drillAcc: 0, lastBuzz: 0, lastWarn: 0, opacity: 1, drawn: '' };
+    drillAcc: 0, lastBuzz: 0, lastWarn: 0, drawn: '' };
   let box = null, fit = { ...NO_FIT, ...load(FIT_KEY, {}) }, rodT = null;
 
   // ---------- controllers ----------
@@ -182,8 +182,8 @@ export function setupMR(app) {
       if (!rodT) { say('Calibrate the rod tip first'); return; }
       mr.boxStep = 0; mr.corners = []; say(`Rod tip on the ${CORNERS[0]} corner of the box top, press trigger`);
     }, { active: () => mr.boxStep >= 0 }),
-    { type: 'slider', x: 30, y: 266, w: 500, h: 28, label: () => `Skin ${Math.round(mr.opacity * 100)}%${$('skin').checked ? '' : ' (hidden)'} · left grip = show / hide`,
-      value: () => mr.opacity, onChange: x => { mr.opacity = x; skinMat.opacity = x; } },
+    { type: 'slider', x: 30, y: 266, w: 500, h: 28, label: () => `Skin: ${$('skin').value} · ghost ${Math.round(state.ghost * 100)}% · left grip = ghost / full / off`,
+      value: () => state.ghost, onChange: x => { state.ghost = x; setSkin('ghost'); } },
     btn(20, 314, 165, 52, 'Ulnar nerve', () => $('nerve').click(), { active: () => $('nerve').checked }),
     btn(197, 314, 165, 52, () => `Wire ${state.wireMm.toFixed(1)} mm`, () => { $('wired').value = state.wireMm === 1.6 ? '2.0' : '1.6'; $('wired').dispatchEvent(new Event('change')); }),
     btn(374, 314, 165, 52, 'Swap ends', nudge('flip')),
@@ -192,7 +192,7 @@ export function setupMR(app) {
     ...row(472, 50, [['↺ 1°', nudge('yaw', 1)], ['↻ 1°', nudge('yaw', -1)], ['Tilt +', nudge('tilt', 1)], ['Tilt −', nudge('tilt', -1)]]),
     btn(372, 472, 168, 50, 'Reset fit', () => { fit = { ...NO_FIT }; save(FIT_KEY, fit); placeElbow(); }, { size: 22 }),
     ...['Right: trigger = drill · A = leave wire · B = withdraw', 'Left: X = shoot · Y = AP / lateral / oblique',
-      'stick = oblique angle · grip = skin on / off', 'Rice = soft tissue only. Bone feel comes from', 'the buzz and the wire lock (line stays fixed).']
+      'stick = oblique angle · grip = skin ghost / full / off', 'Rice = soft tissue only. Bone feel comes from', 'the buzz and the wire lock (line stays fixed).']
       .map((label, i) => ({ type: 'label', x: 20, y: 540 + i * 28, w: 520, h: 28, size: 21, label })),
     btn(20, 700, 520, 80, 'Exit MR', () => exit(), { size: 34, weight: 700, color: '#a31616', activeColor: '#c42020' }),
   ];
@@ -311,8 +311,8 @@ export function setupMR(app) {
   function exit() { renderer.xr.getSession()?.end(); }
   renderer.xr.addEventListener('sessionstart', () => {
     Object.assign(saved, { pos: elbow.position.clone(), quat: elbow.quaternion.clone(), mon: monitor.root.position.clone(),
-      monQ: monitor.root.quaternion.clone(), cam: camera.position.clone(), camQ: camera.quaternion.clone(), bg: scene.background, op: skinMat.opacity });
-    mr.active = true; mr.frames = 0; mr.msg = ''; mr.drawn = ''; scene.background = null; skinMat.opacity = mr.opacity;
+      monQ: monitor.root.quaternion.clone(), cam: camera.position.clone(), camQ: camera.quaternion.clone(), bg: scene.background });
+    mr.active = true; mr.frames = 0; mr.msg = ''; mr.drawn = ''; scene.background = null;
     ui.visible = true; loadBox(); loadRod();
   });
   renderer.xr.addEventListener('sessionend', () => {
@@ -320,7 +320,7 @@ export function setupMR(app) {
     elbow.position.copy(saved.pos); elbow.quaternion.copy(saved.quat); elbow.visible = true;
     monitor.root.position.copy(saved.mon); monitor.root.quaternion.copy(saved.monQ);
     camera.position.copy(saved.cam); camera.quaternion.copy(saved.camQ);
-    scene.background = saved.bg; skinMat.opacity = saved.op; ui.visible = false; boxViz.visible = false;
+    scene.background = saved.bg; ui.visible = false; boxViz.visible = false;
     dispatchEvent(new Event('resize')); refreshUI();
   });
   (async () => {
@@ -337,7 +337,7 @@ export function setupMR(app) {
     if (L) {
       if (pressed(L, 4)) $('shoot').click();
       if (pressed(L, 5)) cycleView();
-      if (pressed(L, 1)) $('skin').click();
+      if (pressed(L, 1)) setSkin(SKIN[(SKIN.indexOf($('skin').value) + 1) % 3]);
       const sx = L.source.gamepad?.axes[2] ?? 0;
       if (Math.abs(sx) > 0.6) { if (now - (L.stickT || 0) > 300) { L.stickT = now; stepObl(Math.sign(sx)); } } else L.stickT = 0;
     }
@@ -345,8 +345,8 @@ export function setupMR(app) {
     calib.update(dt);
     updateRays();
     trackWire(dt, now);
-    const text = [statusText(), fitText(), $('viewname').textContent, state.shots, logic.wires.length, logic.passes, state.wireMm, mr.opacity,
-      $('skin').checked, $('nerve').checked, calib.armed, mr.boxStep, !!box].join('|');
+    const text = [statusText(), fitText(), $('viewname').textContent, state.shots, logic.wires.length, logic.passes, state.wireMm, state.ghost,
+      $('skin').value, $('nerve').checked, calib.armed, mr.boxStep, !!box].join('|');
     if (text !== mr.drawn) { mr.drawn = text; panel.draw(); }
   }
 

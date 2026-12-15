@@ -23,3 +23,6 @@ Next: owner opens it on Quest 3 and phone; then rest of phase 5 (start screen, h
 
 ## Still open from phase 3 (owner to confirm)
 Pass = wire withdrawn after entering bone. Columns = medial/lateral third at the fracture; engage = >=5 mm bone; bicortical = exits proximal fragment >2 mm above the fracture. Crossing = <2 mm apart at the fracture. pymeshlab needs `apt-get install libopengl0`.
+
+## Small change (skin modes)
+Done: "Show skin" tick box -> Skin menu: Ghost (see-through) / Full (normal opaque skin, bones and wire inside hidden) / Off. On Quest: left grip cycles the three; panel slider sets ghost see-through %. Tested on desktop (no errors).

@@ -111,7 +111,7 @@ def faces_to_labels(mesh, lab, origin):
     n = ind[:, ijk[:, 0], ijk[:, 1], ijk[:, 2]]
     return lab[n[0], n[1], n[2]]
 
-def step3(z_top=102.0, z_bottom=79.0):
+def step3(z_top=102.0, z_bottom=79.0, medial=None, medial_edge_x=16.0):
     """The two fragments are separated by a real gap in most places and joined by a few bone
     bridges. Minimum cut (max-flow) through the humerus voxels between the shaft (z>z_top) and the
     distal block (z<z_bottom): it runs through the gap and cuts only the narrowest bridges."""
@@ -127,6 +127,13 @@ def step3(z_top=102.0, z_bottom=79.0):
         g.add_grid_edges(ids, weights=w, structure=st, symmetric=True)
     big = 1e9; src = np.zeros(B.shape); snk = np.zeros(B.shape)
     src[:, :, -1] = B[:, :, -1] * big; snk[:, :, 0] = B[:, :, 0] * big
+    if medial:   # owner's guide line on the medial column: heights (mm) at front / middle / back
+        ys = [48.0, 61.0, 74.0]; zs = [medial['front'], medial['middle'], medial['back']]
+        ii, jj, kk = np.meshgrid(np.arange(B.shape[0]), np.arange(B.shape[1]), np.arange(B.shape[2]), indexing='ij')
+        x = ii * PITCH + origin[0]; y = jj * PITCH + origin[1]; z = (kk + k0) * PITCH + origin[2]
+        zg = np.interp(y, ys, zs); col = B & (x < medial_edge_x)
+        src[col & (z > zg + 0.6)] = big; snk[col & (z < zg - 0.6)] = big
+        log(f'   medial guide used: {medial}')
     g.add_grid_tedges(ids, src, snk)
     flow = g.maxflow(); sink = g.get_grid_segments(ids)
     P = H.copy(); P[:, :, :k0] = False; P[:, :, k0:k1 + 1] &= ~sink
@@ -171,3 +178,6 @@ if __name__ == '__main__':
         fused, radius = step1(); step2(fused); step3()
         fracture_png(os.path.join(ROOT, 'docs', 'fracture_cut.png'))
         log('STOP: check docs/fracture_cut.png, then run: python3 tools/prep_mesh.py finish')
+    elif what == 'recut':   # e.g. python3 tools/prep_mesh.py recut front=92 middle=90 back=96
+        kv = dict(a.split('=') for a in sys.argv[2:]); step3(medial={k: float(v) for k, v in kv.items()})
+        fracture_png(os.path.join(ROOT, 'docs', 'fracture_cut.png'))

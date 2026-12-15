@@ -45,20 +45,33 @@ def trace_nerve(F, D):
                 if best is None or (prev is not None and np.linalg.norm(c - prev) < np.linalg.norm(best - prev)): best = c
         if best is not None: free[k] = best; prev = best; lastk = k
     ks = sorted(free); C = dict(free)
-    def ridge(k, pred):
-        s = D[:, :, k]; lm = (s == ndi.maximum_filter(s, size=5)) & (s >= 2.5)
+    def ridge(k, pred, reach=6):
+        s = ndi.distance_transform_edt(F[:, :, k])     # in-slice thickness: the nerve is a small lobe on the bone
+        lm = (s == ndi.maximum_filter(s, size=5)) & (s >= 1.5) & (s <= 8)
         idx = np.argwhere(lm)
         if len(idx) == 0: return None
         d = np.linalg.norm(idx - pred, axis=1); j = np.argmin(d)
-        return idx[j].astype(float) if d[j] < 6 else None
+        return idx[j].astype(float) if d[j] < reach else None
     for a, b in zip(ks[:-1], ks[1:]):              # gaps where nerve touches bone
         for k in range(b - 1, a, -1):
             t = (k - a) / (b - a); lin = free[a] * (1 - t) + free[b] * t
             c = ridge(k, lin); C[k] = lin if c is None else c
+    disk = np.hypot(*np.mgrid[-7:8, -7:8]) <= 7
+    def lobe(k, pred):
+        # thin flattened nerve beside the ulna: what a 2 mm-radius opening removes from the slice
+        sl = F[:, :, k]; lob = sl & ~ndi.binary_opening(sl, structure=disk)
+        L, n = ndi.label(lob); best = None
+        for i in range(1, n + 1):
+            m = L == i
+            if m.sum() < 3 / PITCH**2: continue
+            c = np.array(ndi.center_of_mass(m)); d = np.linalg.norm(c - pred)
+            if d < 10 and (best is None or d < best[0]): best = (d, c)
+        return None if best is None else best[1]
     kmin = ks[0]; k2 = next(k for k in ks if k > kmin + 10)   # below lowest free slice: extrapolate along ridge
     prev = C[kmin]; vel = (C[kmin] - C[k2]) / (k2 - kmin)
     for k in range(kmin - 1, 0, -1):
-        pred = prev + vel; c = ridge(k, pred)
+        pred = prev + vel; c = lobe(k, pred)
+        if c is None: c = ridge(k, pred, reach=5)
         if c is None or not F[int(c[0]), int(c[1]), k]: c = pred
         vel = 0.9 * vel + 0.1 * (c - prev); C[k] = c; prev = c
     K = np.array(sorted(C)); P = ndi.uniform_filter1d(np.array([C[k] for k in K]), 9, axis=0)
@@ -84,6 +97,17 @@ def step2(fused):
     markers = np.zeros(F.shape, np.int32)
     markers[L == hum] = 1; markers[L == uln] = 2; markers[seedN] = 3
     lab = watershed(-D, markers, mask=F)               # grow labels back along the distance map
+    # the nerve is a tube: voxels labelled nerve but > 3 mm from its centre line go back to the nearest bone
+    far = np.zeros(F.shape, bool)
+    for x, y, k in cl:
+        k = int(k); far[:, :, k] = ((xx - x)**2 + (yy - y)**2) > (3.0 / PITCH)**2
+    bad = (lab == 3) & far
+    if bad.any():
+        bone = np.where((lab == 1) | (lab == 2), lab, 0)
+        _, ind = ndi.distance_transform_edt(bone == 0, return_indices=True)
+        bi = np.argwhere(bad); src = ind[:, bi[:, 0], bi[:, 1], bi[:, 2]]
+        lab[bi[:, 0], bi[:, 1], bi[:, 2]] = bone[src[0], src[1], src[2]]
+        log(f'   {len(bi)} voxels moved from nerve to bone (nerve kept as a tube)')
     for i, nm in LABELS.items(): log(f'   {nm}: {int((lab == i).sum())} voxels')
     np.savez_compressed(os.path.join(WORK, 'labels.npz'), lab=lab.astype(np.uint8), origin=origin, cl=cl)
     # map ORIGINAL triangles to labels (point just inside each face -> nearest labelled voxel)
@@ -177,6 +201,194 @@ def fracture_png(path):
     fig.suptitle('Proposed fracture cut: beige = humerus_proximal, red = humerus_distal (green ulna, blue radius, yellow ulnar nerve)', fontsize=18)
     plt.tight_layout(); plt.savefig(path, dpi=60); log('   saved', path)
 
+# ---------- step 4 ----------
+PARTS = ['humerus_proximal', 'humerus_distal', 'ulna', 'radius', 'ulnar_nerve']
+
+def step4():
+    """fill holes, fix normals, watertight, decimate (bones <=60k, nerve <=10k)"""
+    import pymeshlab
+    out = {}
+    for n in PARTS:
+        target = 9800 if n == 'ulnar_nerve' else 59000
+        t0 = trimesh.load(os.path.join(WORK, n + '.ply'))
+        ms = pymeshlab.MeshSet(); ms.add_mesh(pymeshlab.Mesh(t0.vertices, t0.faces))
+        ms.meshing_remove_duplicate_vertices(); ms.meshing_remove_unreferenced_vertices()
+        def repair_and_close():
+            for _ in range(3):
+                ms.meshing_repair_non_manifold_edges(method=0); ms.meshing_repair_non_manifold_vertices()
+                ms.meshing_remove_unreferenced_vertices(); ms.meshing_close_holes(maxholesize=5000, selfintersection=False)
+        repair_and_close()
+        ms.meshing_decimation_quadric_edge_collapse(targetfacenum=target, preservenormal=True, preservetopology=True, qualitythr=0.4)
+        repair_and_close()
+        ms.meshing_re_orient_faces_coherently()
+        for it in range(6):   # cut out small flipped patches (old pinch points) and re-close them
+            m = ms.current_mesh(); t = trimesh.Trimesh(m.vertex_matrix(), m.face_matrix(), process=False)
+            trimesh.repair.fix_normals(t)
+            u, c = np.unique(t.edges, axis=0, return_counts=True); bad = u[c > 1]
+            if len(bad) == 0: break
+            vb = np.unique(bad); ring = np.isin(t.faces, vb).any(1)
+            vb2 = np.unique(t.faces[ring]); ring = np.isin(t.faces, vb2).any(1)
+            ms = pymeshlab.MeshSet(); ms.add_mesh(pymeshlab.Mesh(t.vertices, t.faces[~ring]))
+            ms.meshing_remove_unreferenced_vertices(); repair_and_close(); ms.meshing_re_orient_faces_coherently()
+        m = ms.current_mesh(); t = trimesh.Trimesh(m.vertex_matrix(), m.face_matrix(), process=False)
+        t.remove_unreferenced_vertices(); trimesh.repair.fill_holes(t); trimesh.repair.fix_normals(t)
+        t.export(os.path.join(WORK, n + '_fixed.ply')); out[n] = t
+        log(f'step4: {n}: {len(t.faces)} triangles, watertight {t.is_watertight}, normals consistent {t.is_winding_consistent}, volume {t.volume:.0f} mm3')
+    return out
+
+# ---------- steps 5-11 ----------
+MODELS = os.path.join(ROOT, 'public', 'models', 'elbow')
+
+def load_fixed():
+    return {n: trimesh.load(os.path.join(WORK, n + '_fixed.ply'), process=False) for n in PARTS}
+
+def shaft_dir(v):
+    w, V = np.linalg.eigh(np.cov((v - v.mean(0)).T)); d = V[:, -1]
+    return d if d[2] < 0 else -d                                   # pointing distal (-z)
+
+def step5(M):
+    """side from anatomy. Model axes: +z proximal; posterior = side of olecranon and nerve; lateral = capitellum side."""
+    hp, hd, ul, nv = M['humerus_proximal'], M['humerus_distal'], M['ulna'], M['ulnar_nerve']
+    shaft = hp.vertices[hp.vertices[:, 2] > 110].mean(0)
+    olec = ul.vertices[ul.vertices[:, 2] > ul.vertices[:, 2].max() - 5].mean(0)
+    nerve = nv.vertices[(nv.vertices[:, 2] > 75) & (nv.vertices[:, 2] < 90)].mean(0)
+    cap = hd.vertices[hd.vertices[:, 2] < 74.5].mean(0)
+    post = np.array([0, np.sign(olec[1] - shaft[1]), 0.0]); lat = np.array([np.sign(cap[0] - nerve[0]), 0, 0.0])
+    left = np.cross(post, [0, 0, 1.0])                               # LPS (right-handed): Left = Posterior x Superior
+    side = 'left' if np.dot(lat, left) > 0 else 'right'
+    log(f'step5: posterior = {post}, lateral = {lat} -> {side.upper()} elbow')
+    log(f'   olecranon and ulnar nerve lie on the +y side (posterior); nerve x {nerve[0]:.0f} < capitellum x {cap[0]:.0f}, so -x is medial.')
+    log(f'   with superior up and posterior known, lateral points to the patient\'s {side} -> {side} arm.')
+    return side, post, lat
+
+def sphere_fit(P):
+    A = np.c_[2 * P, np.ones(len(P))]; b = (P**2).sum(1); x = np.linalg.lstsq(A, b, rcond=None)[0]
+    c = x[:3]; return c, float(np.sqrt(x[3] + c @ c))
+
+def step6(M, lat):
+    """capitellum sphere fit + flexion axis. The trochlea and the ulnar trochlear notch are not ossified in this
+    young child's model, so the circle fit to the trochlear groove is not possible: the axis goes through the
+    capitellum centre, perpendicular to both the humeral and the ulnar shaft (the plane of flexion)."""
+    hd, hp, ul = M['humerus_distal'], M['humerus_proximal'], M['ulna']
+    v = hd.vertices; blob = (v[:, 2] < 74.5) & (v[:, 0] > 18)
+    C, rc = sphere_fit(v[blob]); rms = np.sqrt(((np.linalg.norm(v[blob] - C, axis=1) - rc)**2).mean())
+    dh = shaft_dir(hp.vertices[hp.vertices[:, 2] > 110]); du = shaft_dir(ul.vertices[ul.vertices[:, 2] < 45])
+    a = np.cross(dh, du); a /= np.linalg.norm(a)
+    if a @ lat < 0: a = -a                                          # axis points lateral
+    flex = float(np.degrees(np.arccos(np.clip(dh @ du, -1, 1))))
+    log(f'step6: capitellum centre {C.round(1)} mm, radius {rc:.1f} mm (fit rms {rms:.1f}); axis dir (lateral) {a.round(3)}')
+    log(f'   flexion of the model as scanned: {flex:.0f} deg (0 = straight)')
+    return dict(C=C, rc=rc, a=a, flex=flex, dh=dh, du=du)
+
+def rot_about(P, C, a, deg):
+    R = trimesh.transformations.rotation_matrix(np.radians(deg), a, C); return R
+
+def forearm_rotation(ax, target):
+    """signed angle (about axis a) that brings the forearm from the scanned flexion to `target` deg"""
+    for sgn in (1, -1):
+        R = rot_about(None, ax['C'], ax['a'], sgn * (target - ax['flex']))
+        d = R[:3, :3] @ ax['du']
+        if abs(np.degrees(np.arccos(np.clip(ax['dh'] @ d, -1, 1))) - target) < 1.0: return sgn * (target - ax['flex']), R
+    raise RuntimeError('could not find flexion direction')
+
+def step7(M, ax):
+    """fracture plane = least-squares plane through the fracture line on the OUTER bone surface (midpoint between the
+    lowest outer point of humerus_proximal and the highest outer point of humerus_distal, every 6 deg around the bone;
+    the owner's posteromedial spike is left out); humeral width measured in that plane"""
+    g = json.load(open(os.path.join(ROOT, 'tools', 'fracture_guide.json')))
+    hp, hd = M['humerus_proximal'], M['humerus_distal']
+    both = np.vstack([hp.vertices, hd.vertices]); c0 = both[(both[:, 2] > 85) & (both[:, 2] < 97)].mean(0)
+    def polar(v): d = v[:, :2] - c0[:2]; return np.degrees(np.arctan2(d[:, 1], d[:, 0])), np.hypot(d[:, 0], d[:, 1])
+    vp = hp.vertices[hp.vertices[:, 2] < 104]; vd = hd.vertices
+    vd = vd[~((vd[:, 0] < g['medial_zone_x_max']) & (vd[:, 2] > g['main_line_z'] + 1.5))]
+    ap, rp = polar(vp); ad, rd = polar(vd); pts = []
+    for a in range(-180, 180, 6):
+        mp = (ap >= a) & (ap < a + 6); md = (ad >= a) & (ad < a + 6)
+        if mp.sum() < 5 or md.sum() < 5: continue
+        op = mp & (rp > 0.85 * rp[mp].max()); od = md & (rd > 0.85 * rd[md].max())
+        pts.append((vp[op][np.argmin(vp[op][:, 2])] + vd[od][np.argmax(vd[od][:, 2])]) / 2)
+    P = np.array(pts); c = P.mean(0); w, V = np.linalg.eigh(np.cov((P - c).T)); n = V[:, 0]
+    if n[2] < 0: n = -n                                              # normal points proximal
+    both = trimesh.util.concatenate([M['humerus_proximal'], M['humerus_distal']])
+    sec = both.section(n, c)
+    ml = ax['a'] - n * (ax['a'] @ n); ml /= np.linalg.norm(ml)
+    pts = sec.vertices; width = float((pts @ ml).max() - (pts @ ml).min())
+    tilt = float(np.degrees(np.arccos(abs(n[2]))))
+    log(f'step7: fracture plane point {c.round(1)}, normal {n.round(3)} (tilt {tilt:.0f} deg from transverse); '
+        f'medial-lateral width at fracture {width:.1f} mm')
+    return dict(point=c, normal=n, width=width)
+
+def step8(M, ax, Rf, pitch=1.0):
+    """soft-tissue envelope in 130 deg flexion: offset 10 mm, ~6 mm over olecranon and epicondyles, <=30k triangles"""
+    import pymeshlab
+    from skimage import measure
+    bones = [M['humerus_proximal'], M['humerus_distal'], M['ulna'].copy().apply_transform(Rf), M['radius'].copy().apply_transform(Rf)]
+    hum = trimesh.util.concatenate(bones[:2]).vertices
+    band = hum[(hum[:, 2] > 75) & (hum[:, 2] < 100)]
+    ul = M['ulna'].vertices; olec = ul[ul[:, 2] > ul[:, 2].max() - 8]; olec = olec[np.argmax(olec[:, 1])]
+    marks = np.array([band[np.argmin(band[:, 0])], band[np.argmax(band[:, 0])], trimesh.transform_points([olec], Rf)[0]])
+    allv = np.vstack([b.vertices for b in bones]); lo = allv.min(0) - 15; hi = allv.max(0) + 15
+    shape = np.ceil((hi - lo) / pitch).astype(int) + 1
+    B = np.zeros(shape, bool)
+    for b in bones:
+        vx = b.voxelized(pitch); Fm = ndi.binary_fill_holes(vx.matrix)
+        off = np.round((vx.transform[:3, 3] - lo) / pitch).astype(int); idx = np.argwhere(Fm) + off
+        B[idx[:, 0], idx[:, 1], idx[:, 2]] = True
+    d, ind = ndi.distance_transform_edt(~B, return_indices=True)
+    near = np.stack([ind[i] for i in range(3)], -1) * pitch + lo      # nearest bone point for every voxel
+    t = np.full(B.shape, 10.0)
+    for m in marks: t -= 4.0 * np.exp(-(np.linalg.norm(near - m, axis=-1) / 8.0)**2)
+    f = d * pitch - np.maximum(t, 6.0)
+    verts, faces, _, _ = measure.marching_cubes(f, 0.0, spacing=(pitch,) * 3)
+    verts += lo
+    ms = pymeshlab.MeshSet(); ms.add_mesh(pymeshlab.Mesh(verts, faces))
+    ms.apply_coord_taubin_smoothing(stepsmoothnum=20)
+    ms.meshing_decimation_quadric_edge_collapse(targetfacenum=29000, preservetopology=True, qualitythr=0.5)
+    m = ms.current_mesh(); sk = trimesh.Trimesh(m.vertex_matrix(), m.face_matrix(), process=False)
+    trimesh.repair.fix_normals(sk)
+    log(f'step8: skin {len(sk.faces)} triangles, watertight {sk.is_watertight}; thin (6 mm) at medial epicondyle, '
+        f'lateral epicondyle, olecranon {marks.round(0).tolist()}')
+    return sk, marks
+
+def step9(M, sk):
+    os.makedirs(MODELS, exist_ok=True)
+    out = dict(M); out['skin'] = sk
+    for n, m in out.items():
+        m.export(os.path.join(MODELS, n + '.glb'))
+        log(f'step9: {n}.glb {len(m.faces)} triangles, {os.path.getsize(os.path.join(MODELS, n + ".glb"))//1024} KB')
+
+def step10(M, sk, Rf):
+    import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from render_util import splat
+    cols = [(0.92, 0.86, 0.70), (0.93, 0.45, 0.35), (0.6, 0.85, 0.6), (0.55, 0.7, 1.0), (1, 0.85, 0.1)]
+    meshes = [M[n] for n in PARTS]
+    flexed = [M['humerus_proximal'], M['humerus_distal'], M['ulna'].copy().apply_transform(Rf), M['radius'].copy().apply_transform(Rf)]
+    fig, ax = plt.subplots(1, 4, figsize=(24, 10))
+    for A, (v, t) in zip(ax[:2], [((0, 1, 0), 'AP (as scanned)'), ((-1, 0, 0), 'LATERAL (as scanned)')]):
+        A.imshow(splat(meshes, cols, v, (0, 0, 1), px=0.2, npts=3000000)); A.set_title(t, fontsize=16); A.axis('off')
+    A = ax[2]; A.imshow(splat(flexed, cols[:4], (-1, 0, 0), (0, 0, 1), px=0.25, npts=2500000)); A.set_title('LATERAL, bones at 130 deg', fontsize=16); A.axis('off')
+    A = ax[3]; A.imshow(splat([sk], [(0.95, 0.78, 0.68)], (-1, 0, 0), (0, 0, 1), px=0.25, npts=2500000)); A.set_title('LATERAL, skin at 130 deg', fontsize=16); A.axis('off')
+    fig.suptitle('Parts: beige humerus_proximal, red humerus_distal, green ulna, blue radius, yellow ulnar_nerve', fontsize=18)
+    plt.tight_layout(); p = os.path.join(ROOT, 'docs', 'preview_parts.png'); plt.savefig(p, dpi=55); log('step10: saved', p)
+
+def write_rig(side, ax, deg, fr, marks):
+    rig = {
+        'units': 'mm (divide by 1000 at load)', 'side': side,
+        'axes': {'proximal': [0, 0, 1], 'posterior': [0, 1, 0], 'lateral': [1, 0, 0] if side == 'left' else [-1, 0, 0]},
+        'flexionAxis': {'point': ax['C'].round(2).tolist(), 'direction': ax['a'].round(4).tolist(),
+                        'method': 'capitellum sphere centre; direction perpendicular to humeral and ulnar shafts (trochlea not ossified)'},
+        'capitellum': {'centre': ax['C'].round(2).tolist(), 'radius': round(ax['rc'], 2)},
+        'forearmParts': ['ulna', 'radius'],
+        'scannedFlexionDeg': round(ax['flex'], 1), 'skinFlexionDeg': 130,
+        'forearmRotationToSkinPoseDeg': round(deg, 2),
+        'fractureWidthMm': round(fr['width'], 1),
+        'fracturePlane': {'point': fr['point'].round(2).tolist(), 'normal': fr['normal'].round(4).tolist()},
+        'skinThinPoints': {'medialEpicondyle': marks[0].round(1).tolist(), 'lateralEpicondyle': marks[1].round(1).tolist(),
+                           'olecranonAt130': marks[2].round(1).tolist()},
+        'note': 'Bones and nerve are in the scanned pose. Rotate ulna+radius by forearmRotationToSkinPoseDeg about flexionAxis to match skin.glb.'}
+    with open(os.path.join(MODELS, 'rig.json'), 'w') as f: json.dump(rig, f, indent=2)
+    log('step6/7: wrote public/models/elbow/rig.json')
+
 if __name__ == '__main__':
     what = sys.argv[1] if len(sys.argv) > 1 else 'split'
     if what == 'split':
@@ -184,6 +396,11 @@ if __name__ == '__main__':
         step3(guide=json.load(open(os.path.join(ROOT, 'tools', 'fracture_guide.json'))))
         fracture_png(os.path.join(ROOT, 'docs', 'fracture_cut.png'))
         log('STOP: check docs/fracture_cut.png, then run: python3 tools/prep_mesh.py finish')
+    elif what == 'finish':
+        M = step4() if '--skip4' not in sys.argv else load_fixed()
+        side, post, lat = step5(M); ax = step6(M, lat); fr = step7(M, ax)
+        deg, Rf = forearm_rotation(ax, 130.0)
+        sk, marks = step8(M, ax, Rf); step9(M, sk); write_rig(side, ax, deg, fr, marks); step10(M, sk, Rf)
     elif what == 'recut':   # redo only step 3 using the owner's lines in tools/fracture_guide.json
         step3(guide=json.load(open(os.path.join(ROOT, 'tools', 'fracture_guide.json'))))
         fracture_png(os.path.join(ROOT, 'docs', 'fracture_cut.png'))

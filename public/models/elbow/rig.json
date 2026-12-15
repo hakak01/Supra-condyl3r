@@ -1,0 +1,80 @@
+{
+  "units": "mm (divide by 1000 at load)",
+  "side": "left",
+  "axes": {
+    "proximal": [
+      0,
+      0,
+      1
+    ],
+    "posterior": [
+      0,
+      1,
+      0
+    ],
+    "lateral": [
+      1,
+      0,
+      0
+    ]
+  },
+  "flexionAxis": {
+    "point": [
+      30.07,
+      60.81,
+      72.98
+    ],
+    "direction": [
+      0.9776,
+      -0.2001,
+      -0.0659
+    ],
+    "method": "capitellum sphere centre; direction perpendicular to humeral and ulnar shafts (trochlea not ossified)"
+  },
+  "capitellum": {
+    "centre": [
+      30.07,
+      60.81,
+      72.98
+    ],
+    "radius": 8.72
+  },
+  "forearmParts": [
+    "ulna",
+    "radius"
+  ],
+  "scannedFlexionDeg": 40.9,
+  "skinFlexionDeg": 130,
+  "forearmRotationToSkinPoseDeg": -89.13,
+  "fractureWidthMm": 37.3,
+  "fracturePlane": {
+    "point": [
+      24.06,
+      59.31,
+      90.36
+    ],
+    "normal": [
+      -0.1459,
+      -0.4651,
+      0.8731
+    ]
+  },
+  "skinThinPoints": {
+    "medialEpicondyle": [
+      3.8,
+      69.4,
+      88.0
+    ],
+    "lateralEpicondyle": [
+      42.2,
+      59.1,
+      87.8
+    ],
+    "olecranonAt130": [
+      9.1,
+      53.1,
+      55.2
+    ]
+  },
+  "note": "Bones and nerve are in the scanned pose. Rotate ulna+radius by forearmRotationToSkinPoseDeg about flexionAxis to match skin.glb."
+}

@@ -1,0 +1,16 @@
+# Owner's private reference images (real C-arm images) - never commit
+docs/private/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

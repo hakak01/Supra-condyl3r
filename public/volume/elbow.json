@@ -13,13 +13,13 @@
   20.0
  ],
  "originIs": "corner of voxel 0 (model frame of rig.json, mm)",
- "muPerMmAt255": 0.1,
- "values": {
-  "fat": 48,
-  "muscle": 60,
-  "marrow": 62,
-  "cancellous": 88,
-  "cortex": 180
+ "encoding": "HU = v*12 - 1000",
+ "huTissue": {
+  "fat": -100,
+  "muscle": 40,
+  "marrow": 30,
+  "cancellous": 250,
+  "cortex": 1200
  },
  "pose": "bones at 130 deg flexion (ulna+radius rotated -89.13 deg about rig.flexionAxis)",
  "note": "humeral and forearm shafts extended straight beyond the scanned bone; soft tissue = skin.glb + arm/forearm cylinders",

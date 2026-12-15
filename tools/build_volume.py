@@ -1,7 +1,8 @@
 """Phase 2: build the X-ray density volume for the simulated C-arm.
 
 Bones in the 130 deg pose (ulna + radius rotated about the flexion axis, as rig.json says),
-0.5 mm voxels, 8-bit. Value v means attenuation mu = v/255 * muPerMmAt255 (per mm).
+0.5 mm voxels, 8-bit, Hounsfield-coded like the CT in hakak01/hip-fracture-vr: HU = v*12 - 1000.
+The browser turns HU into attenuation the same way as the hip simulator (bone boosted for a low-kV beam).
   cortex      outer shell of each bone: ~0.7 mm at metaphysis/epiphysis, ~2 mm on the shaft
   inside      trabecular bone with texture near the joint, marrow (soft-tissue density) in the shaft
   soft tissue inside skin.glb, plus child-size arm and forearm cylinders (skin.glb is a thin 10 mm shell),
@@ -20,8 +21,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODELS = os.path.join(ROOT, 'public', 'models', 'elbow')
 OUT = os.path.join(ROOT, 'public', 'volume')
 PITCH = 0.5          # mm
-MU_AT_255 = 0.10     # per mm. ~50 keV: muscle 0.024/mm, fat 0.019, child cortical bone ~0.07
-V = dict(fat=48, muscle=60, marrow=62, cancellous=88, cortex=180)
+HU_STEP = 12          # HU per 8-bit step (v=0 is air, -1000 HU)
+HU = dict(fat=-100, muscle=40, marrow=30, cancellous=250, cortex=1200)  # child: less mineralised than adult
+V = {k: h + 1000 for k, h in HU.items()}  # work in HU+1000 so air = 0
 FOREARM_LEN = 140    # mm from the capitellum: far enough to leave the field on AP/oblique views
 BOX = dict(lo=[-22, -80, 20], hi=[66, 105, 180])  # mm, covers everything that can appear in the field
 # metaphysis -> shaft blend (distance from capitellum centre, mm) per bone; None = all metaphysis/epiphysis
@@ -80,7 +82,7 @@ def bone_density(occ, dist_c, blend, noise):
     d = ndimage.distance_transform_edt(occ, sampling=PITCH)           # depth below the bone surface, mm
     w = np.zeros_like(d, np.float32) if blend is None else smooth(*blend, dist_c).astype(np.float32)
     cort = 0.7 + 1.3 * w                                              # cortex thickness, mm
-    inner = (1 - w) * V['cancellous'] * (1 + 0.28 * noise) + w * V['marrow']
+    inner = (1 - w) * (1000 + HU['cancellous'] * (1 + 0.35 * noise)) + w * V['marrow']
     return np.where(d <= cort, V['cortex'], inner).astype(np.float32) * occ
 
 def main():
@@ -128,7 +130,7 @@ def main():
     hum = bone_density(occ_p | occ_d, dist_c, SHAFT_BLEND['humerus'], noise)
     gap = (occ_d & (ndimage.distance_transform_edt(~occ_p, sampling=PITCH) < 0.6)) | \
           (occ_p & (ndimage.distance_transform_edt(~occ_d, sampling=PITCH) < 0.6))
-    hum[gap] = np.minimum(hum[gap], V['marrow'] + 8)                 # faint lucent fracture line
+    hum[gap] = np.minimum(hum[gap], V['marrow'] + 100)               # faint lucent fracture line
     vol = np.maximum(vol, hum); del hum, occ_p, occ_d, gap
     log('humerus done')
     for n in ('ulna', 'radius'):
@@ -136,13 +138,13 @@ def main():
         vol = np.maximum(vol, bone_density(occ, dist_c, SHAFT_BLEND[n], noise))
         log(n, 'done')
     vol = ndimage.gaussian_filter(vol, 0.5)  # partial-volume softening
-    v8 = np.clip(np.round(vol), 0, 255).astype(np.uint8)
+    v8 = np.clip(np.round(vol / HU_STEP), 0, 255).astype(np.uint8)
 
     os.makedirs(OUT, exist_ok=True)
     with gzip.open(os.path.join(OUT, 'elbow.raw.gz'), 'wb', 9) as f: f.write(v8.tobytes())  # z,y,x order = x fastest
     hdr = dict(file='elbow.raw.gz', dims=g.n.tolist(), order='x fastest, then y, then z', spacingMm=PITCH,
                originMm=g.o.tolist(), originIs='corner of voxel 0 (model frame of rig.json, mm)',
-               muPerMmAt255=MU_AT_255, values=V,
+               encoding='HU = v*12 - 1000', huTissue=HU,
                pose=f"bones at {rig['skinFlexionDeg']} deg flexion (ulna+radius rotated {rig['forearmRotationToSkinPoseDeg']} deg about rig.flexionAxis)",
                note='humeral and forearm shafts extended straight beyond the scanned bone; soft tissue = skin.glb + arm/forearm cylinders',
                isocentreMm=np.round(np.mean([rig['skinThinPoints']['medialEpicondyle'], rig['skinThinPoints']['lateralEpicondyle']], 0), 1).tolist(),

@@ -8,7 +8,8 @@
     {
       "imports": {
         "three": "./lib/three/three.module.min.js",
-        "three/addons/": "./lib/three/addons/"
+        "three/addons/": "./lib/three/addons/",
+        "three-mesh-bvh": "./lib/three-mesh-bvh/index.module.js"
       }
     }
   </script>
@@ -48,6 +49,7 @@
 </head>
 <body>
   <div id="ui">
+    <button id="mr" hidden style="width:100%;margin-bottom:8px;background:#5a2d80">Enter MR (Quest 3)</button>
     <div class="row"><button id="ap">AP</button><button id="lat">LATERAL</button><span id="viewname"></span></div>
     <button id="shoot">☢ SHOOT <small>(space bar)</small></button>
     <div class="row" style="margin-top:6px">Shots: <b id="shots">0</b> <span id="busy"></span></div>

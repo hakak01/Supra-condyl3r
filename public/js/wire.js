@@ -2,6 +2,7 @@
 // keeps in a group scaled by 0.001); main.js converts to metres only for the C-arm. Same API for XR in phase 4:
 // place() = wire tip put on the skin, aim() = rod direction, drill() = one step while the trigger is held.
 import * as THREE from 'three';
+import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh'; // fast ray tests (phase 4: live rod on Quest)
 
 export const MAX_WIRES = 4;
 export const STEP_MM = 1;           // one drill step
@@ -18,7 +19,8 @@ export class RayModel {
   constructor(parts) { // [{name, geometry}]
     const mat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }); // DoubleSide: we need the exit hits too
     this.meshes = parts.map(({ name, geometry }) => {
-      const m = new THREE.Mesh(geometry, mat); m.name = name; m.updateMatrixWorld(); return m;
+      const m = new THREE.Mesh(geometry, mat); m.name = name; m.updateMatrixWorld();
+      geometry.boundsTree = new MeshBVH(geometry); m.raycast = acceleratedRaycast; return m;
     });
     this.ray = new THREE.Raycaster();
   }
@@ -91,6 +93,21 @@ export class WireLogic {
     w.dir.copy(dir); this.refresh();
   }
 
+  /** XR: the rod moved, so a free wire takes the rod line's new skin entry point and direction */
+  move(entry, normal, dir) {
+    const w = this.active; if (!w || w.locked) return;
+    w.entry.copy(entry); w.normal.copy(normal); w.dir.copy(dir).normalize(); this.refresh();
+  }
+
+  /** XR: the rod tip is rodMm deep along a free wire's line. In soft tissue the tip follows it, stopping at the next
+   *  cortex and at the far skin. Rod pulled back out of the skin = wire out (free, not a pass). In bone only drill() moves it. */
+  push(rodMm) {
+    const w = this.active; if (!w || w.locked) return;
+    if (rodMm < 0) { this.withdraw(); return; }
+    const nb = w.nextBone(0);
+    w.depth = Math.max(0, Math.min(rodMm, nb ? nb.t0 : Infinity, w.skinOut));
+  }
+
   /** recompute the free wire's line; its tip cannot be inside bone before drilling */
   refresh() {
     const w = this.active;
@@ -134,7 +151,7 @@ export class WireLogic {
   /** {key, text} for the status line */
   state(w = this.active) {
     if (!w) return { key: 'none', text: this.full ? `${MAX_WIRES} wires in: finish or withdraw one` : 'Tap the skin to choose an entry point' };
-    if (this.bending) return { key: 'bending', text: `WIRE BENDING — rod ${this.bending.ang.toFixed(0)}° off the wire line` };
+    if (this.bending) return { key: 'bending', text: `WIRE BENDING — rod ${this.bending.off.toFixed(0)} mm / ${this.bending.ang.toFixed(0)}° off the wire line` };
     if (w.skinOut <= 0) return { key: 'outside', text: 'Wire points out of the arm: change the angles' };
     if (w.depth === 0) return { key: 'outside', text: 'Tip on the skin: set the angles, then drill' };
     const d = w.depth.toFixed(0);

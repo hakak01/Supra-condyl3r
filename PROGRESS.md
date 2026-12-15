@@ -5,14 +5,15 @@
 - [x] 1 Mesh preparation (split, fracture cut, rig, skin)
 - [x] 2 Simulated C-arm (DRR) — reduction approved by owner
 - [x] 3 Wire logic + scoring (phone/desktop test mode) — awaiting owner check
-- [ ] 4 Mixed reality on Quest 3 (calibration, rice box, haptics)
+- [x] 4 Mixed reality on Quest 3 (calibration, rice box, haptics) — tested in a Quest 3 emulator; awaiting owner test on the headset
 - [ ] 5 Polish + deploy
 
-## Last session (3)
-Done: tools/prep_phase3.py -> ulnar_nerve_130.glb (nerve twisted about the flexion axis: humeral part fixed, forearm part +59.55°, blended behind the medial epicondyle; stretches 15 mm, real ~5 mm) + scoring.json (fracture section ends on AP: medial -19.7, lateral +17.3 mm). js/wire.js (ray tests on bone meshes, states, 1 mm drill, line lock, bending >3 mm/>5°, leave/withdraw, max 4), js/score.js (9 items + refs), test UI in index.html/main.js (tap skin, AP/lateral angle sliders, hold DRILL or D key, Finish -> score). Headless test passed: docs/wires_test.png, docs/score_test.png.
-Next: owner checks the test mode (python3 -m http.server -d public, open localhost:8000), then Phase 4 (Quest 3).
-Decisions for owner to confirm:
-- A "pass" = a wire withdrawn after it entered bone (withdrawing from soft tissue is free).
-- Columns = wire inside the proximal fragment in its medial/lateral third (AP, width at the fracture). Engage a fragment = >=5 mm of bone in it. Bicortical = leaves the proximal fragment >2 mm above the fracture plane.
-- Crossing (item 6) = centre-to-centre distance of two wires at the fracture plane < 2 mm. Lateral wires are also listed under item 7 if <3 mm from the nerve.
-Problems: ray tests take ~13 ms per slider move (fine on desktop; check on Quest). Phone: panels still cover the left side. pymeshlab needs `apt-get install libopengl0` in a fresh container.
+## Last session (4)
+Done: js/xrmode.js (MR mode, "Enter MR" button shows only on a headset). Rod-tip pivot calibration (calib.js from hip-fracture-vr, accept < 2 mm). Box: rod tip on front-left, front-right, back-left corners; elbow placed lateral side up, humerus along the box length (proximal = left end; "Swap ends" button), highest lateral skin point level with the cloth. Fit nudges ±1 mm / ±1°; box and fit saved in localStorage. Skin opacity slider, nerve, wire size, Exit MR on the panel and on the left wrist. Wire follows the rod in soft tissue, stops at the cortex; trigger drills (8 mm/s, rod must be pushed in); A leave, B withdraw; left X shoot, Y AP/lat/oblique, stick oblique, grip skin. Haptics as SPEC. three-mesh-bvh added: wire ray tests 18 ms -> 0.3 ms (same results on 300 test lines).
+Test: headless Quest 3 emulator (IWER): calibration, box, 2 wires, nerve buzz, withdraw = pass, buttons, Exit, score — all passed.
+Next: the Quest needs an HTTPS address for MR (WebXR rule), so do Phase 5's GitHub Pages deploy first; then owner tests with the rice box.
+Check on the headset: (1) rod axis = controller centre -> tip; if the cyan line does not lie on the real rod, the wire angle is off (fix: hip repo's axis calibration). (2) Wrist Exit button position. (3) Saved box still matches after restarting the session (local-floor origin may move: re-calibrate box). (4) Score is shown only after Exit MR (in-MR score = Phase 5).
+Problems: virtual skin is below the flat cloth away from the top point (up to ~10 mm), so the wire starts a little after the rod passes the cloth.
+
+## Still open from phase 3 (owner to confirm)
+Pass = wire withdrawn after entering bone. Columns = medial/lateral third at the fracture; engage = >=5 mm bone; bicortical = exits proximal fragment >2 mm above the fracture. Crossing = <2 mm apart at the fracture. pymeshlab needs `apt-get install libopengl0`.

@@ -8,6 +8,7 @@ import { Monitor } from './monitor.js';
 import { viewGeom, viewLabel, viewFrame } from './carm.js';
 import { RayModel, WireLogic, MAX_WIRES } from './wire.js';
 import { scoreConstruct } from './score.js';
+import { setupMR } from './xrmode.js';
 
 const MODELS = 'models/elbow/';
 const VOL = 'volume/';
@@ -29,6 +30,7 @@ const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true; // phase 4: Quest 3 mixed reality (xrmode.js)
 document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x2a3036);
@@ -254,12 +256,13 @@ async function main() {
   tune('gamma', v => { drr.params.gamma = v; });
   setSliders(sliderDir()); refreshUI(); setView(0);
   if (innerWidth < 600) $('more').open = false; // phone: leave room to tap the arm
-  if (location.search.includes('debug')) window.trainer = { logic, ctx, camera, mm, rig, state, sliderDir }; // for automated tests
+  const mr = setupMR({ renderer, scene, camera, elbow, mm, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $ });
+  if (location.search.includes('debug')) window.trainer = { logic, ctx, camera, mm, rig, state, sliderDir, mr }; // for automated tests
   $('loading').remove();
 
   renderer.setAnimationLoop(() => {
     drr.tick();
-    controls.update();
+    if (mr.active) mr.frame(); else controls.update();
     renderer.render(scene, camera);
   });
 }

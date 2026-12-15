@@ -2,8 +2,10 @@
 
 ## 3D model
 - File: `source/supracondylar_model.stl` (binary STL, mm, 525,214 triangles)
-- Source / author: **TODO (owner): fill in from CLAUDE.md**
-- Licence: **TODO (owner): fill in from CLAUDE.md**
+- Authors: Kızılay, Öner, Demirkıran, Kopuz
+- Source: Zenodo, https://doi.org/10.5281/zenodo.24820879
+- Licence: Creative Commons Attribution 4.0 International (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/
+- The original file in `source/` is kept unchanged. The app uses modified copies (listed below).
 
 ### Changes made to the model
 (Filled in during phase 1, see SPEC.md section 1.)

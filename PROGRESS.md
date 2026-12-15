@@ -15,4 +15,4 @@ Done: unzipped model to source/supracondylar_model.stl (525,214 tris, binary), d
 Phase 1.
 
 ## Problems / decisions waiting for owner
-- Merge this branch into main (main still has old Source/ + zip).
+(none)

@@ -3,16 +3,16 @@
 ## Phases
 - [x] 0 Repo set up
 - [x] 1 Mesh preparation (split, fracture cut, rig, skin)
-- [ ] 2 Simulated C-arm (DRR)
+- [x] 2 Simulated C-arm (DRR) — owner to check the look
 - [ ] 3 Wire logic + scoring (phone/desktop test mode)
 - [ ] 4 Mixed reality on Quest 3 (calibration, rice box, haptics)
 - [ ] 5 Polish + deploy
 
-## Last session (1)
-Done: tools/prep_mesh.py (`split` = steps 1-3, `recut`, `finish` = 4-11). 6 GLBs + rig.json in public/models/elbow; previews in docs/. Fracture cut follows owner's medial lines (tools/fracture_guide.json). LEFT elbow. Fracture width 37.3 mm.
-Next: Phase 2. Bones are in scanned pose (41° flexion); skin is at 130°: rotate ulna+radius by rig.json forearmRotationToSkinPoseDeg about flexionAxis.
+## Last session (2)
+Done: tools/build_volume.py -> public/volume/elbow.raw.gz + elbow.json (0.5 mm, 8-bit, bones at 130°, cortex 1 mm). Browser test page public/index.html: js/drr.js (GPU ray-march, wires as steel cylinders), js/carm.js (AP=Jones, lateral, oblique ±45° about humeral axis), js/monitor.js (2 screens: live + previous). drr.js, monitor.js and lib/three copied from hakak01/hip-fracture-vr. Shot counter, invert, wire diameter, contrast sliders, debug test wire. Checked headless: docs/carm_test.png, docs/drr_preview.png.
+Next: Phase 3 (wire logic + scoring). Run locally: python3 -m http.server -d public, open localhost:8000.
 Problems / decisions for owner:
-- Trochlea and olecranon not ossified (young child), so flexion axis = capitellum centre + perpendicular to humerus/ulna shafts (not trochlear circle fit).
-- Ulnar nerve is not bent when the forearm flexes (needs bending in phase 3 if used at 130°).
-- Ulna has a filled seam where the nerve lay on it (faint line in preview).
+- Look at docs/carm_test.png; if you add real C-arm images in docs/private/, tune with the "Contrast tuning" sliders and tell me the values.
+- Ulnar nerve still in scanned pose, so hidden on the page (needs bending in phase 3).
+- Oblique sign: + = tube swung to the lateral side. Lateral view: tube on lateral side.
 - pymeshlab needs `apt-get install libopengl0` in a fresh container.

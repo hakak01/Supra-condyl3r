@@ -1,0 +1,29 @@
+{
+ "file": "elbow.raw.gz",
+ "dims": [
+  122,
+  218,
+  257
+ ],
+ "order": "x fastest, then y, then z",
+ "spacingMm": 0.5,
+ "originMm": [
+  -10.0,
+  -22.0,
+  44.0
+ ],
+ "originIs": "corner of voxel 0 (model frame of rig.json, mm)",
+ "muPerMmAt255": 0.1,
+ "values": {
+  "air": 0,
+  "soft": 50,
+  "cancellous": 100,
+  "cortex": 210
+ },
+ "pose": "bones at 130 deg flexion (ulna+radius rotated -89.13 deg about rig.flexionAxis)",
+ "isocentreMm": [
+  23.0,
+  64.2,
+  87.9
+ ]
+}

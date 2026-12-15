@@ -6,7 +6,7 @@
 - [x] 2 Simulated C-arm (DRR) — reduction approved by owner
 - [x] 3 Wire logic + scoring (phone/desktop test mode) — awaiting owner check
 - [x] 4 Mixed reality on Quest 3 (calibration, rice box, haptics) — tested in a Quest 3 emulator; awaiting owner test on the headset
-- [ ] 5 Polish + deploy
+- [ ] 5 Polish + deploy (deploy files pushed; owner must switch Pages on once)
 
 ## Last session (4)
 Done: js/xrmode.js (MR mode, "Enter MR" button shows only on a headset). Rod-tip pivot calibration (calib.js from hip-fracture-vr, accept < 2 mm). Box: rod tip on front-left, front-right, back-left corners; elbow placed lateral side up, humerus along the box length (proximal = left end; "Swap ends" button), highest lateral skin point level with the cloth. Fit nudges ±1 mm / ±1°; box and fit saved in localStorage. Skin opacity slider, nerve, wire size, Exit MR on the panel and on the left wrist. Wire follows the rod in soft tissue, stops at the cortex; trigger drills (8 mm/s, rod must be pushed in); A leave, B withdraw; left X shoot, Y AP/lat/oblique, stick oblique, grip skin. Haptics as SPEC. three-mesh-bvh added: wire ray tests 18 ms -> 0.3 ms (same results on 300 test lines).
@@ -14,6 +14,12 @@ Test: headless Quest 3 emulator (IWER): calibration, box, 2 wires, nerve buzz, w
 Next: the Quest needs an HTTPS address for MR (WebXR rule), so do Phase 5's GitHub Pages deploy first; then owner tests with the rice box.
 Check on the headset: (1) rod axis = controller centre -> tip; if the cyan line does not lie on the real rod, the wire angle is off (fix: hip repo's axis calibration). (2) Wrist Exit button position. (3) Saved box still matches after restarting the session (local-floor origin may move: re-calibrate box). (4) Score is shown only after Exit MR (in-MR score = Phase 5).
 Problems: virtual skin is below the flat cloth away from the top point (up to ~10 mm), so the wire starts a little after the rod passes the cloth.
+
+## Deploy (phase 5, part 1)
+Done: .nojekyll + root index.html (redirects to public/). Tested served from a sub-folder: loads, no errors.
+Owner step (once): GitHub repo > Settings > Pages > Source "Deploy from a branch", branch claude/zealous-ritchie-6kpem3, folder / (root) > Save. (Pages API is blocked from Claude's cloud session.)
+Address: https://hakak01.github.io/Supra-condyl3r/ . Each push to this branch updates it in ~1 min. When work moves to main, change the Pages branch to main.
+Next: owner opens it on Quest 3 and phone; then rest of phase 5 (start screen, help panel, in-MR score).
 
 ## Still open from phase 3 (owner to confirm)
 Pass = wire withdrawn after entering bone. Columns = medial/lateral third at the fracture; engage = >=5 mm bone; bicortical = exits proximal fragment >2 mm above the fracture. Crossing = <2 mm apart at the fracture. pymeshlab needs `apt-get install libopengl0`.

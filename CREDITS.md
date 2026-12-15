@@ -13,10 +13,12 @@ Made by `tools/prep_mesh.py` (phase 1, December 2026). Output in `public/models/
 - Split the fused part into humerus, ulna and ulnar nerve (0.3 mm voxels, erosion + watershed, nerve traced as a tube); original surface triangles kept.
 - Split the humerus into proximal and distal fragments along the fracture gap (minimum cut through the bone bridges), following the owner's marked fracture lines on the medial column (posteromedial spike, `tools/fracture_guide.json`).
 - Filled holes, fixed normals, made each part watertight.
+- Reduced the fracture (the scan shows it in ~30° extension: open ~8 mm in front, anterior humeral line in front of the capitellum): distal fragment, forearm and distal ulnar nerve flexed 29.7° about the posterior hinge until the anterior humeral line crosses the middle third of the capitellum; distal fragment trimmed where it overlapped the shaft and small fracture gaps filled (0.3 mm voxels, re-meshed).
 - Decimated each part (bones ≤60k, nerve ≤10k triangles).
 - Added a soft-tissue envelope (`skin.glb`, ~10 mm, ~6 mm over olecranon and epicondyles), made from the bones with the forearm rotated to 130° flexion.
 - Added `rig.json` (side, flexion axis, fracture plane and width).
 - Exported parts as GLB in one shared frame (the original model frame, mm).
+- X-ray volume (`tools/build_volume.py`, `public/volume/`): made from these parts; humeral and forearm shafts extended straight beyond the scan, child-size arm/forearm soft tissue added, olecranon and coronoid fossae rebuilt with a thin septum (lost in the scan).
 
 ## References used in the score text
 See SPEC.md, "References".

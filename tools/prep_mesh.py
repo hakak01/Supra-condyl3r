@@ -1,6 +1,6 @@
 """Phase 1 mesh preparation (SPEC.md section 1).
 Run:  python3 tools/prep_mesh.py split     -> steps 1-3, writes docs/fracture_cut.png, waits for owner OK
-      python3 tools/prep_mesh.py finish    -> steps 4-11
+      python3 tools/prep_mesh.py finish    -> steps 4-11 (step 7b: reduce the distal fragment; --skip4 reuses step 4)
 Intermediate files go to tools/work/ (not in git). Units: mm."""
 import sys, os, json, numpy as np, trimesh, scipy.ndimage as ndi
 from skimage.segmentation import watershed
@@ -283,6 +283,87 @@ def step6(M, lat):
 def rot_about(P, C, a, deg):
     R = trimesh.transformations.rotation_matrix(np.radians(deg), a, C); return R
 
+def lateral_frame(a):
+    """medial-lateral (flexion axis without its z part) and posterior directions: the frame of the C-arm lateral view"""
+    ml = np.array([a[0], a[1], 0.0]); ml /= np.linalg.norm(ml); return ml, np.cross([0, 0, 1.0], ml)
+
+def ahl_fraction(hp, ap, C, rc):
+    """where the anterior humeral line (along the anterior shaft cortex, z 105-150) crosses the capitellum on the
+    lateral view: 0 = front of the capitellum, 0.5 = its centre, 1 = back (middle third = 0.33-0.67)"""
+    v = hp.vertices; rows = []
+    for z0 in range(105, 150, 5): rows.append((z0 + 1, (v[(v[:, 2] > z0) & (v[:, 2] < z0 + 2)] @ ap).min()))
+    rows = np.array(rows); line = np.polyfit(rows[:, 0], rows[:, 1], 1)
+    return (np.polyval(line, C[2]) - (C @ ap - rc)) / (2 * rc)
+
+def fit_faces(hp, hd, p=0.3, r_fill=3.0):
+    """after reduction: the distal fragment loses what overlaps the shaft and fills gaps < 2*r_fill mm along the
+    fracture (voxels at p mm, then marching cubes, light smoothing, <=59k triangles)"""
+    import pymeshlab
+    from skimage import measure
+    lo = hd.bounds[0] - 2; n = np.ceil((hd.bounds[1] + 2 - lo) / p).astype(int)
+    g = [lo[i] + (np.arange(n[i]) + 0.5) * p for i in range(3)]
+    pts = np.stack(np.meshgrid(*g, indexing='ij'), -1).reshape(-1, 3)
+    def ins(m):
+        out = np.zeros(len(pts), bool)
+        for k in range(0, len(pts), 500000): out[k:k + 500000] = m.contains(pts[k:k + 500000])
+        return out.reshape(n)
+    D, P = ins(hd), ins(hp); del pts
+    U = D | P
+    clo = ndi.distance_transform_edt(ndi.distance_transform_edt(~U, sampling=p) <= r_fill, sampling=p) > r_fill
+    near = (ndi.distance_transform_edt(~D, sampling=p) < r_fill + 0.5) & (ndi.distance_transform_edt(~P, sampling=p) < r_fill + 0.5)
+    fill = clo & ~U & near
+    D2 = (D | fill) & ~P
+    lab, k = ndi.label(D2); size = ndi.sum(D2, lab, range(1, k + 1)) * p**3
+    D2 = np.isin(lab, 1 + np.nonzero(size > 2.0)[0])
+    log(f'step7b: distal fragment trimmed {int((D & P).sum() * p**3)} mm3 (overlap with shaft), filled {int(fill.sum() * p**3)} mm3 (gaps)')
+    verts, faces, _, _ = measure.marching_cubes(np.pad(D2, 1).astype(np.float32), 0.5, spacing=(p,) * 3)
+    verts += lo - p / 2   # padded index j -> lo + (j - 1 + 0.5) p = lo + j p - p/2
+    ms = pymeshlab.MeshSet(); ms.add_mesh(pymeshlab.Mesh(verts, faces))
+    ms.apply_coord_taubin_smoothing(stepsmoothnum=10)
+    ms.meshing_decimation_quadric_edge_collapse(targetfacenum=59000, preservetopology=True, qualitythr=0.5)
+    m = ms.current_mesh(); t = trimesh.Trimesh(m.vertex_matrix(), m.face_matrix(), process=True)
+    trimesh.repair.fix_normals(t)
+    log(f'step7b: new humerus_distal {len(t.faces)} triangles, watertight {t.is_watertight}, volume {t.volume:.0f} mm3')
+    return t
+
+def step7b(M, ax, target=0.45):
+    """SPEC: the fracture is ALREADY REDUCED. As scanned it is not: the distal fragment is in extension, the fracture
+    is open in front (~8 mm at the anterior cortex, touching at the back) and the anterior humeral line (AHL) passes in
+    front of the capitellum. Reduce it as in a closed reduction: flex the distal fragment, with the forearm and the
+    distal ulnar nerve, about the posterior hinge (medial-lateral axis through the posterior contact) until the AHL
+    crosses the capitellum at `target` of its depth (0.45: middle third). Coronal alignment and rotation are kept.
+    Changes M and ax in place; returns the 4x4 transform and a summary for rig.json."""
+    from scipy.spatial import cKDTree
+    hp, hd = M['humerus_proximal'], M['humerus_distal']
+    ml, ap = lateral_frame(ax['a'])
+    P, _ = trimesh.sample.sample_surface(hp, 150000, seed=2); P = P[P[:, 2] < 104]
+    Q, _ = trimesh.sample.sample_surface(hd, 200000, seed=3)
+    d, _ = cKDTree(Q).query(P); F, d = P[d < 12], d[d < 12]                 # proximal fracture face, gap to distal
+    H = F[(d < 0.3) & (F @ ap > np.percentile(F @ ap, 75))].mean(0)        # posterior contact = hinge
+    gap_front = np.median(d[F @ ap < np.percentile(F @ ap, 15)])
+    f0 = ahl_fraction(hp, ap, ax['C'], ax['rc'])
+    R = lambda deg: trimesh.transformations.rotation_matrix(np.radians(-deg), ml, H)   # + deg = flexion
+    lo_, hi_ = 0.0, 60.0
+    for _ in range(30):
+        mid = (lo_ + hi_) / 2
+        if ahl_fraction(hp, ap, trimesh.transform_points([ax['C']], R(mid))[0], ax['rc']) < target: lo_ = mid
+        else: hi_ = mid
+    deg = (lo_ + hi_) / 2; T = R(deg)
+    log(f'step7b: as scanned: anterior fracture gap {gap_front:.1f} mm, AHL crosses the capitellum at {100 * f0:.0f}% '
+        f'(<0 = in front of it) -> flex distal fragment {deg:.1f} deg about posterior hinge {H.round(1)}')
+    M['humerus_distal'] = fit_faces(hp, hd.copy().apply_transform(T))
+    for n in ('ulna', 'radius'): M[n] = M[n].copy().apply_transform(T)
+    nv = M['ulnar_nerve'].copy(); v = nv.vertices.copy()
+    w = np.clip((H[2] + 5 - v[:, 2]) / 15, 0, 1)[:, None]                  # nerve: fully moved below the elbow,
+    nv.vertices = v + w * (trimesh.transform_points(v, T) - v); M['ulnar_nerve'] = nv  # unchanged along the shaft
+    ax['C'] = trimesh.transform_points([ax['C']], T)[0]
+    ax['a'] = T[:3, :3] @ ax['a']; ax['du'] = T[:3, :3] @ ax['du']
+    ax['flex'] = float(np.degrees(np.arccos(np.clip(ax['dh'] @ ax['du'], -1, 1))))
+    f1 = ahl_fraction(hp, ap, ax['C'], ax['rc'])
+    log(f'step7b: reduced: AHL crosses the capitellum at {100 * f1:.0f}%; elbow flexion now {ax["flex"]:.0f} deg as scanned')
+    return T, dict(flexedDeg=round(deg, 1), hinge=H.round(2).tolist(), axis=ml.round(4).tolist(),
+                   anteriorGapBeforeMm=round(float(gap_front), 1), ahlCapitellumBefore=round(float(f0), 2), ahlCapitellumAfter=round(float(f1), 2))
+
 def forearm_rotation(ax, target):
     """signed angle (about axis a) that brings the forearm from the scanned flexion to `target` deg"""
     for sgn in (1, -1):
@@ -318,14 +399,17 @@ def step7(M, ax):
         f'medial-lateral width at fracture {width:.1f} mm')
     return dict(point=c, normal=n, width=width)
 
-def step8(M, ax, Rf, pitch=1.0):
+def olecranon_tip(M):
+    ul = M['ulna'].vertices; olec = ul[ul[:, 2] > ul[:, 2].max() - 8]; return olec[np.argmax(olec[:, 1])]
+
+def step8(M, ax, Rf, pitch=1.0, olec=None):
     """soft-tissue envelope in 130 deg flexion: offset 10 mm, ~6 mm over olecranon and epicondyles, <=30k triangles"""
     import pymeshlab
     from skimage import measure
     bones = [M['humerus_proximal'], M['humerus_distal'], M['ulna'].copy().apply_transform(Rf), M['radius'].copy().apply_transform(Rf)]
     hum = trimesh.util.concatenate(bones[:2]).vertices
     band = hum[(hum[:, 2] > 75) & (hum[:, 2] < 100)]
-    ul = M['ulna'].vertices; olec = ul[ul[:, 2] > ul[:, 2].max() - 8]; olec = olec[np.argmax(olec[:, 1])]
+    if olec is None: olec = olecranon_tip(M)
     marks = np.array([band[np.argmin(band[:, 0])], band[np.argmax(band[:, 0])], trimesh.transform_points([olec], Rf)[0]])
     allv = np.vstack([b.vertices for b in bones]); lo = allv.min(0) - 15; hi = allv.max(0) + 15
     shape = np.ceil((hi - lo) / pitch).astype(int) + 1
@@ -371,7 +455,7 @@ def step10(M, sk, Rf):
     fig.suptitle('Parts: beige humerus_proximal, red humerus_distal, green ulna, blue radius, yellow ulnar_nerve', fontsize=18)
     plt.tight_layout(); p = os.path.join(ROOT, 'docs', 'preview_parts.png'); plt.savefig(p, dpi=55); log('step10: saved', p)
 
-def write_rig(side, ax, deg, fr, marks):
+def write_rig(side, ax, deg, fr, marks, red=None):
     rig = {
         'units': 'mm (divide by 1000 at load)', 'side': side,
         'axes': {'proximal': [0, 0, 1], 'posterior': [0, 1, 0], 'lateral': [1, 0, 0] if side == 'left' else [-1, 0, 0]},
@@ -385,7 +469,9 @@ def write_rig(side, ax, deg, fr, marks):
         'fracturePlane': {'point': fr['point'].round(2).tolist(), 'normal': fr['normal'].round(4).tolist()},
         'skinThinPoints': {'medialEpicondyle': marks[0].round(1).tolist(), 'lateralEpicondyle': marks[1].round(1).tolist(),
                            'olecranonAt130': marks[2].round(1).tolist()},
-        'note': 'Bones and nerve are in the scanned pose. Rotate ulna+radius by forearmRotationToSkinPoseDeg about flexionAxis to match skin.glb.'}
+        'reduction': red,
+        'note': 'Distal fragment, forearm and distal ulnar nerve are flexed into reduction (see reduction; prep_mesh step7b); '
+                'forearm otherwise in the scanned pose. Rotate ulna+radius by forearmRotationToSkinPoseDeg about flexionAxis to match skin.glb.'}
     with open(os.path.join(MODELS, 'rig.json'), 'w') as f: json.dump(rig, f, indent=2)
     log('step6/7: wrote public/models/elbow/rig.json')
 
@@ -398,9 +484,11 @@ if __name__ == '__main__':
         log('STOP: check docs/fracture_cut.png, then run: python3 tools/prep_mesh.py finish')
     elif what == 'finish':
         M = step4() if '--skip4' not in sys.argv else load_fixed()
-        side, post, lat = step5(M); ax = step6(M, lat); fr = step7(M, ax)
+        side, post, lat = step5(M); ax = step6(M, lat)
+        olec = olecranon_tip(M); T, red = step7b(M, ax); olec = trimesh.transform_points([olec], T)[0]
+        fr = step7(M, ax)
         deg, Rf = forearm_rotation(ax, 130.0)
-        sk, marks = step8(M, ax, Rf); step9(M, sk); write_rig(side, ax, deg, fr, marks); step10(M, sk, Rf)
+        sk, marks = step8(M, ax, Rf, olec=olec); step9(M, sk); write_rig(side, ax, deg, fr, marks, red); step10(M, sk, Rf)
     elif what == 'recut':   # redo only step 3 using the owner's lines in tools/fracture_guide.json
         step3(guide=json.load(open(os.path.join(ROOT, 'tools', 'fracture_guide.json'))))
         fracture_png(os.path.join(ROOT, 'docs', 'fracture_cut.png'))

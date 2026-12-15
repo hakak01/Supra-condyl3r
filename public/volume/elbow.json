@@ -21,12 +21,12 @@
   "cancellous": 250,
   "cortex": 1200
  },
- "pose": "bones at 130 deg flexion (ulna+radius rotated -89.13 deg about rig.flexionAxis)",
+ "pose": "bones at 130 deg flexion (ulna+radius rotated -59.55 deg about rig.flexionAxis)",
  "note": "humeral and forearm shafts extended straight beyond the scanned bone; soft tissue = skin.glb + arm/forearm cylinders",
  "isocentreMm": [
-  23.0,
-  64.2,
-  87.9
+  22.3,
+  60.8,
+  90.5
  ],
  "humeralAxis": [
   0.0507,

@@ -1,29 +1,36 @@
 {
  "file": "elbow.raw.gz",
  "dims": [
-  122,
-  218,
-  257
+  176,
+  370,
+  320
  ],
  "order": "x fastest, then y, then z",
  "spacingMm": 0.5,
  "originMm": [
-  -10.0,
   -22.0,
-  44.0
+  -80.0,
+  20.0
  ],
  "originIs": "corner of voxel 0 (model frame of rig.json, mm)",
  "muPerMmAt255": 0.1,
  "values": {
-  "air": 0,
-  "soft": 50,
-  "cancellous": 100,
-  "cortex": 210
+  "fat": 48,
+  "muscle": 60,
+  "marrow": 62,
+  "cancellous": 88,
+  "cortex": 180
  },
  "pose": "bones at 130 deg flexion (ulna+radius rotated -89.13 deg about rig.flexionAxis)",
+ "note": "humeral and forearm shafts extended straight beyond the scanned bone; soft tissue = skin.glb + arm/forearm cylinders",
  "isocentreMm": [
   23.0,
   64.2,
   87.9
+ ],
+ "humeralAxis": [
+  0.0507,
+  -0.1007,
+  0.9936
  ]
 }

@@ -8,11 +8,13 @@
 - [ ] 4 Mixed reality on Quest 3 (calibration, rice box, haptics)
 - [ ] 5 Polish + deploy
 
-## Last session (2)
-Done: tools/build_volume.py -> public/volume/elbow.raw.gz + elbow.json (0.5 mm, 8-bit, bones at 130°, cortex 1 mm). Browser test page public/index.html: js/drr.js (GPU ray-march, wires as steel cylinders), js/carm.js (AP=Jones, lateral, oblique ±45° about humeral axis), js/monitor.js (2 screens: live + previous). drr.js, monitor.js and lib/three copied from hakak01/hip-fracture-vr. Shot counter, invert, wire diameter, contrast sliders, debug test wire. Checked headless: docs/carm_test.png, docs/drr_preview.png.
+## Last session (2, continued)
+Done: tools/build_volume.py -> public/volume/elbow.raw.gz + elbow.json (0.5 mm, 8-bit, bones at 130°). Browser test page public/index.html: js/drr.js (GPU ray-march, wires as steel cylinders), js/carm.js, js/monitor.js (live + previous screens); drr.js, monitor.js, lib/three copied from hakak01/hip-fracture-vr.
+Retuned after owner's real fluoroscopy images: shafts extended past the field, child-size arm/forearm soft tissue (smoothed, fat layer), cortex 0.7 mm (metaphysis) to 2 mm (shaft) with medullary canal + trabecular texture, faint fracture line; soft blur, gentle wide harmonisation, grain stronger in thick areas; views aligned to the flexion axis (true lateral). Preview: docs/carm_test.png.
 Next: Phase 3 (wire logic + scoring). Run locally: python3 -m http.server -d public, open localhost:8000.
 Problems / decisions for owner:
-- Look at docs/carm_test.png; if you add real C-arm images in docs/private/, tune with the "Contrast tuning" sliders and tell me the values.
-- Ulnar nerve still in scanned pose, so hidden on the page (needs bending in phase 3).
-- Oblique sign: + = tube swung to the lateral side. Lateral view: tube on lateral side.
+- Check docs/carm_test.png against real images; fine-tune with the "Contrast tuning" sliders and send values.
+- X-ray soft tissue is wider than skin.glb on the arm/forearm (skin.glb is a 10 mm shell); skin.glb unchanged, lateral condyle entry area same.
+- Volume is 21 M voxels: check C-arm speed on Quest in phase 4.
+- Ulnar nerve still in scanned pose, hidden (needs bending in phase 3). Oblique +: tube to lateral.
 - pymeshlab needs `apt-get install libopengl0` in a fresh container.

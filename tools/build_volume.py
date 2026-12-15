@@ -2,14 +2,17 @@
 
 Bones in the 130 deg pose (ulna + radius rotated about the flexion axis, as rig.json says),
 0.5 mm voxels, 8-bit. Value v means attenuation mu = v/255 * muPerMmAt255 (per mm).
-  cortex     = outer ~1.0 mm of each bone  (high)
-  cancellous = rest of the bone             (lower)
-  soft tissue= inside skin.glb              (low)
+  cortex      outer shell of each bone: ~0.7 mm at metaphysis/epiphysis, ~2 mm on the shaft
+  inside      trabecular bone with texture near the joint, marrow (soft-tissue density) in the shaft
+  soft tissue inside skin.glb, plus child-size arm and forearm cylinders (skin.glb is a thin 10 mm shell),
+              outline smoothed (4 mm); a 3.5 mm fat layer under the skin
+The scanned bones are short (~9 cm each side of the elbow), so the humeral and forearm shafts are extended
+straight (their own cross-section 4 mm before the cut end) until they leave the C-arm field.
+The reduced fracture shows as a faint lucent line (no false cortex on the fracture surfaces).
 Output: public/volume/elbow.raw.gz (x fastest, then y, then z) + public/volume/elbow.json
-        docs/drr_preview.png (parallel-beam check: AP, lateral, oblique +-30)
 Run: python3 tools/build_volume.py
 """
-import os, json, gzip, sys
+import os, json, gzip
 import numpy as np, trimesh
 from scipy import ndimage
 
@@ -17,76 +20,135 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODELS = os.path.join(ROOT, 'public', 'models', 'elbow')
 OUT = os.path.join(ROOT, 'public', 'volume')
 PITCH = 0.5          # mm
-CORTEX_MM = 1.0
-V_SOFT, V_CANC, V_CORT = 50, 100, 210
-MU_AT_255 = 0.10     # per mm (water ~0.02/mm at C-arm energies -> soft tissue 50 ~ 0.0196)
-BONES = ['humerus_proximal', 'humerus_distal', 'ulna', 'radius']
+MU_AT_255 = 0.10     # per mm. ~50 keV: muscle 0.024/mm, fat 0.019, child cortical bone ~0.07
+V = dict(fat=48, muscle=60, marrow=62, cancellous=88, cortex=180)
+FOREARM_LEN = 140    # mm from the capitellum: far enough to leave the field on AP/oblique views
+BOX = dict(lo=[-22, -80, 20], hi=[66, 105, 180])  # mm, covers everything that can appear in the field
+# metaphysis -> shaft blend (distance from capitellum centre, mm) per bone; None = all metaphysis/epiphysis
+SHAFT_BLEND = dict(humerus=(38, 60), ulna=(28, 45), radius=(22, 40))
 
 def log(*a): print(*a, flush=True)
-
 def load(n): return trimesh.load(os.path.join(MODELS, n + '.glb'), force='mesh')
+def smooth(a, b, x): t = np.clip((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t)
 
-def inside(mesh, origin, dims):
-    """boolean grid: voxel centre inside mesh (only tested inside the mesh's own bounding box)"""
-    occ = np.zeros(dims[::-1], bool)  # z, y, x
-    lo = np.maximum(np.floor((mesh.bounds[0] - origin) / PITCH).astype(int) - 1, 0)
-    hi = np.minimum(np.ceil((mesh.bounds[1] - origin) / PITCH).astype(int) + 2, dims)
-    ax = [origin[i] + (np.arange(lo[i], hi[i]) + 0.5) * PITCH for i in range(3)]
-    Z, Y, X = np.meshgrid(ax[2], ax[1], ax[0], indexing='ij')
-    pts = np.c_[X.ravel(), Y.ravel(), Z.ravel()]
-    ins = np.zeros(len(pts), bool)
-    for s in range(0, len(pts), 1_000_000):
-        ins[s:s + 1_000_000] = mesh.contains(pts[s:s + 1_000_000])
-    occ[lo[2]:hi[2], lo[1]:hi[1], lo[0]:hi[0]] = ins.reshape(Z.shape)
+def shaft(v, C, sel):
+    """centroid + unit axis of the selected vertices, pointing away from the capitellum C"""
+    s = v[sel]; c = s.mean(0); u = np.linalg.svd(s - c)[2][0]
+    return c, (u if (c - C) @ u > 0 else -u)
+
+class Grid:
+    def __init__(s, lo, hi):
+        s.o = np.array(lo, float); s.n = np.ceil((np.array(hi) - s.o) / PITCH).astype(int)
+    def pts(s, lo, hi):
+        """voxel-centre points inside the sub-box [lo, hi) (index ranges), z,y,x array order"""
+        ax = [s.o[i] + (np.arange(lo[i], hi[i]) + 0.5) * PITCH for i in range(3)]
+        Z, Y, X = np.meshgrid(ax[2], ax[1], ax[0], indexing='ij')
+        return np.c_[X.ravel(), Y.ravel(), Z.ravel()], Z.shape
+    def sub(s, blo, bhi):
+        lo = np.maximum(np.floor((np.asarray(blo) - s.o) / PITCH).astype(int) - 1, 0)
+        hi = np.minimum(np.ceil((np.asarray(bhi) - s.o) / PITCH).astype(int) + 2, s.n)
+        return lo, hi
+
+def inside(g, mesh, ext=None):
+    """bool grid (z,y,x): inside mesh. ext = (c, u, s_cut): beyond s_cut along u the cross-section at s_cut is extruded"""
+    v = mesh.vertices; b0, b1 = v.min(0), v.max(0)
+    if ext:
+        c, u, sc = ext
+        far = v[(v - c) @ u > sc - 6] + u * 400
+        b0, b1 = np.minimum(b0, far.min(0)), np.maximum(b1, far.max(0))
+    lo, hi = g.sub(b0, b1)
+    P, shp = g.pts(lo, hi)
+    if ext:
+        t = (P - c) @ u; P = P - np.maximum(t - sc, 0)[:, None] * u
+    ins = np.zeros(len(P), bool)
+    for k in range(0, len(P), 1_000_000): ins[k:k + 1_000_000] = mesh.contains(P[k:k + 1_000_000])
+    occ = np.zeros(g.n[::-1], bool)
+    occ[lo[2]:hi[2], lo[1]:hi[1], lo[0]:hi[0]] = ins.reshape(shp)
     return occ
+
+def cylinder(g, c, u, t0, t1, radius):
+    """bool grid: within radius(t) of the line c + t*u, for t0 <= t <= t1 (computed slab by slab)"""
+    occ = np.zeros(g.n[::-1], bool)
+    for k in range(g.n[2]):
+        P, shp = g.pts([0, 0, k], [g.n[0], g.n[1], k + 1])
+        d = P - c; t = d @ u; r = np.linalg.norm(d - t[:, None] * u, axis=1)
+        occ[k] = ((t >= t0) & (t <= t1) & (r <= radius(t))).reshape(shp[1:])
+    return occ
+
+def bone_density(occ, dist_c, blend, noise):
+    """cortex shell + inner trabecular/marrow; dist_c = distance from capitellum (grid)"""
+    d = ndimage.distance_transform_edt(occ, sampling=PITCH)           # depth below the bone surface, mm
+    w = np.zeros_like(d, np.float32) if blend is None else smooth(*blend, dist_c).astype(np.float32)
+    cort = 0.7 + 1.3 * w                                              # cortex thickness, mm
+    inner = (1 - w) * V['cancellous'] * (1 + 0.28 * noise) + w * V['marrow']
+    return np.where(d <= cort, V['cortex'], inner).astype(np.float32) * occ
 
 def main():
     rig = json.load(open(os.path.join(MODELS, 'rig.json')))
-    fa = rig['flexionAxis']
+    fa = rig['flexionAxis']; C = np.array(rig['capitellum']['centre'])
     Rf = trimesh.transformations.rotation_matrix(np.radians(rig['forearmRotationToSkinPoseDeg']), fa['direction'], fa['point'])
-    M = {n: load(n) for n in BONES}
+    M = {n: load(n) for n in ['humerus_proximal', 'humerus_distal', 'ulna', 'radius']}
     for n in rig['forearmParts']: M[n].apply_transform(Rf)
     skin = load('skin')
-    allb = np.vstack([m.bounds for m in list(M.values()) + [skin]])
-    origin = np.floor(allb.min(0) - 2.0)
-    dims = np.ceil((allb.max(0) + 2.0 - origin) / PITCH).astype(int)
-    log('grid', dims.tolist(), 'origin', origin.tolist(), f'{dims.prod()/1e6:.1f} M voxels')
+    g = Grid(BOX['lo'], BOX['hi'])
+    log('grid', g.n.tolist(), f'{g.n.prod()/1e6:.1f} M voxels')
 
-    vol = np.zeros(dims[::-1], np.float32)
-    vol[inside(skin, origin, dims)] = V_SOFT
-    log('skin done')
-    for n, m in M.items():
-        occ = inside(m, origin, dims)
-        d = ndimage.distance_transform_edt(occ, sampling=PITCH)   # mm to the bone surface, inside
-        v = np.where(d <= CORTEX_MM, V_CORT, V_CANC).astype(np.float32) * occ
-        vol = np.maximum(vol, v)
-        log(n, 'done', int(occ.sum() * PITCH**3 / 1000), 'cm3')
-    vol = ndimage.gaussian_filter(vol, 0.6)  # soften voxel steps (partial volume)
+    # shaft axes and cut ends
+    hp = M['humerus_proximal'].vertices
+    ch, uh = shaft(hp, C, hp[:, 2] > 120)
+    ax = {}
+    for n in ('ulna', 'radius'):
+        v = M[n].vertices; ax[n] = shaft(v, C, np.linalg.norm(v - C, axis=1) > 35)
+    def ext(n, c, u): return (c, u, ((M[n].vertices - c) @ u).max() - 4.0)
+
+    # soft tissue: skin.glb + arm and forearm cylinders (child: ~52 mm arm, ~50 mm proximal forearm)
+    soft = inside(g, skin)
+    tC = (C - ch) @ uh                                                # capitellum level on the humeral axis
+    soft |= cylinder(g, ch, uh, tC + 18, 1e3, lambda t: 17 + 9 * smooth(tC + 18, tC + 50, t))
+    cf = (ax['ulna'][0] + ax['radius'][0]) / 2; uf = ax['ulna'][1] + ax['radius'][1]; uf /= np.linalg.norm(uf)
+    tf = (C - cf) @ uf
+    soft |= cylinder(g, cf, uf, tf + 22, tf + FOREARM_LEN + 40,
+                     lambda t: 16 + 9 * smooth(tf + 22, tf + 50, t) - 4 * smooth(tf + 90, tf + 160, t))
+    soft = ndimage.gaussian_filter(soft.astype(np.float32), 4.0 / PITCH) > 0.42   # smooth outline (skin.glb is lumpy)
+    depth = ndimage.distance_transform_edt(soft, sampling=PITCH)
+    vol = np.where(depth > 3.5, V['muscle'], V['fat']).astype(np.float32) * soft
+    del depth
+    log('soft tissue done')
+
+    # trabecular texture (band-limited noise, unit std)
+    rng = np.random.default_rng(7)
+    def band(sig): n = ndimage.gaussian_filter(rng.standard_normal(g.n[::-1]).astype(np.float32), sig); return n / n.std()
+    noise = band(0.7) + 0.6 * band(1.8); noise /= noise.std()
+    zz, yy, xx = np.meshgrid(*[g.o[i] + (np.arange(g.n[i]) + 0.5) * PITCH for i in (2, 1, 0)], indexing='ij', sparse=True)
+    dist_c = np.sqrt((xx - C[0])**2 + (yy - C[1])**2 + (zz - C[2])**2).astype(np.float32)
+
+    # humerus: both pieces together (no cortex on the fracture surfaces), proximal shaft extended
+    occ_p = inside(g, M['humerus_proximal'], ext('humerus_proximal', ch, uh))
+    occ_d = inside(g, M['humerus_distal'])
+    hum = bone_density(occ_p | occ_d, dist_c, SHAFT_BLEND['humerus'], noise)
+    gap = (occ_d & (ndimage.distance_transform_edt(~occ_p, sampling=PITCH) < 0.6)) | \
+          (occ_p & (ndimage.distance_transform_edt(~occ_d, sampling=PITCH) < 0.6))
+    hum[gap] = np.minimum(hum[gap], V['marrow'] + 8)                 # faint lucent fracture line
+    vol = np.maximum(vol, hum); del hum, occ_p, occ_d, gap
+    log('humerus done')
+    for n in ('ulna', 'radius'):
+        occ = inside(g, M[n], ext(n, ax[n][0], uf))                 # both extended along the forearm axis (parallel)
+        vol = np.maximum(vol, bone_density(occ, dist_c, SHAFT_BLEND[n], noise))
+        log(n, 'done')
+    vol = ndimage.gaussian_filter(vol, 0.5)  # partial-volume softening
     v8 = np.clip(np.round(vol), 0, 255).astype(np.uint8)
 
     os.makedirs(OUT, exist_ok=True)
     with gzip.open(os.path.join(OUT, 'elbow.raw.gz'), 'wb', 9) as f: f.write(v8.tobytes())  # z,y,x order = x fastest
-    hdr = dict(file='elbow.raw.gz', dims=dims.tolist(), order='x fastest, then y, then z', spacingMm=PITCH,
-               originMm=origin.tolist(), originIs='corner of voxel 0 (model frame of rig.json, mm)',
-               muPerMmAt255=MU_AT_255, values=dict(air=0, soft=V_SOFT, cancellous=V_CANC, cortex=V_CORT),
+    hdr = dict(file='elbow.raw.gz', dims=g.n.tolist(), order='x fastest, then y, then z', spacingMm=PITCH,
+               originMm=g.o.tolist(), originIs='corner of voxel 0 (model frame of rig.json, mm)',
+               muPerMmAt255=MU_AT_255, values=V,
                pose=f"bones at {rig['skinFlexionDeg']} deg flexion (ulna+radius rotated {rig['forearmRotationToSkinPoseDeg']} deg about rig.flexionAxis)",
-               isocentreMm=np.round(np.mean([rig['skinThinPoints']['medialEpicondyle'], rig['skinThinPoints']['lateralEpicondyle']], 0), 1).tolist())
+               note='humeral and forearm shafts extended straight beyond the scanned bone; soft tissue = skin.glb + arm/forearm cylinders',
+               isocentreMm=np.round(np.mean([rig['skinThinPoints']['medialEpicondyle'], rig['skinThinPoints']['lateralEpicondyle']], 0), 1).tolist(),
+               humeralAxis=np.round(uh, 4).tolist())
     json.dump(hdr, open(os.path.join(OUT, 'elbow.json'), 'w'), indent=1)
     log('saved', os.path.getsize(os.path.join(OUT, 'elbow.raw.gz')) // 1024, 'KB')
-    preview(v8)
-
-def preview(v8):
-    import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
-    mu = v8.astype(np.float32) / 255 * MU_AT_255 * PITCH  # per voxel; array axes z, y, x
-    views = [('AP (beam along y)', mu.sum(1)), ('LATERAL (beam along x)', mu.sum(2))]
-    for a in (30, -30):
-        r = ndimage.rotate(mu, a, axes=(1, 2), reshape=True, order=1)  # rotate about z (humeral axis)
-        views.append((f'OBLIQUE {a:+d}', r.sum(1)))
-    fig, ax = plt.subplots(1, 4, figsize=(20, 7))
-    for A, (t, L) in zip(ax, views):
-        A.imshow(1 - np.exp(-L), cmap='gray_r', origin='lower'); A.set_title(t); A.axis('off')
-    fig.suptitle('Parallel-beam check of the density volume (dark = dense). Proximal is up.')
-    plt.tight_layout(); p = os.path.join(ROOT, 'docs', 'drr_preview.png'); plt.savefig(p, dpi=60); log('saved', p)
 
 if __name__ == '__main__':
     main()

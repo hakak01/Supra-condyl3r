@@ -91,8 +91,8 @@ const fragmentShader = /* glsl */`
       for (int i = 0; i < 1600; i++) {
         if (t >= tb) break;
         float r = texture(uVol, (uSrc + dir * t - uCorner) / uSize).r;
-        float soft = min(r, 0.2);                    // soft tissue part
-        L += (soft + uBoneGain * max(r - 0.2, 0.0)) * uMu255 * uStep;
+        float soft = min(r, 0.25);                   // soft tissue part (fat, muscle, marrow)
+        L += (soft + uBoneGain * max(r - 0.25, 0.0)) * uMu255 * uStep;
         t += uStep;
       }
     }
@@ -182,6 +182,10 @@ export class DRR {
     for (let i = 0; i < this.noise.length; i++) {
       this.noise[i] = Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random());
     }
+    // quantum mottle is slightly correlated: blur the noise a little, then restore unit size
+    const nb = new Float32Array(this.noise.length);
+    boxBlur(this.noise, nb, new Float32Array(this.noise.length), SIZE, 2 * SIZE, 1);
+    for (let i = 0; i < nb.length; i++) this.noise[i] = 3 * nb[i];
     // two screens like a C-arm monitor: 'live' = newest shot, 'saved' = the shot before it
     this.canvases = {};
     for (const v of ['live', 'saved']) {
@@ -192,7 +196,8 @@ export class DRR {
       this.canvases[v] = c;
     }
     this.job = null;
-    this.params = { harm: 0.3, harmR: 40, sharp: 1.2, sharpR: 3, lo: 0.01, hi: 0.995, gamma: 0.9, noise: 0.025, steel: 1.4 };
+    // tuned against real paediatric C-arm images: soft, low contrast, grain stronger in thick areas
+    this.params = { harm: 0.4, harmR: 50, blur: 1, sharp: 0.6, sharpR: 4, lo: 0.002, hi: 0.997, gamma: 0.75, noise: 0.03, steel: 1.4 };
     this.invert = false;
     this.sideLetter = 'L';
     this.onImage = null; // callback()
@@ -259,11 +264,16 @@ export class DRR {
     const sh = this.shots[view];
     if (!sh.has) return;
     const W = SIZE, N = W * W, L = sh.L, Mt = sh.M, A = this.A, B = this.B, T = this.T, P = this.params;
-    // "harmonisation": remove the slow soft-tissue thickness gradient (as C-arm processing does)
-    boxBlur(L, A, T, W, W, P.harmR);
-    boxBlur(A, B, T, W, W, P.harmR);
-    for (let i = 0; i < N; i++) A[i] = L[i] - P.harm * B[i];
-    // edge enhancement
+    A.set(L);
+    // gentle "harmonisation" (wide radius): lifts detail in thick areas, as C-arm processing does
+    if (P.harm > 0) {
+      boxBlur(L, A, T, W, W, P.harmR);
+      boxBlur(A, B, T, W, W, P.harmR);
+      for (let i = 0; i < N; i++) A[i] = L[i] - P.harm * B[i];
+    }
+    // image-intensifier / focal-spot unsharpness
+    for (let k = 0; k < 2 && P.blur > 0; k++) { boxBlur(A, B, T, W, W, P.blur); A.set(B); }
+    // mild edge enhancement
     boxBlur(A, B, T, W, W, P.sharpR);
     for (let i = 0; i < N; i++) A[i] = A[i] + P.sharp * (A[i] - B[i]);
     // automatic brightness / contrast from values inside the round field (metal ignored)
@@ -291,7 +301,7 @@ export class DRR {
         b = b < 0 ? 0 : b > 1 ? 1 : b;
         g = this.invert ? b : 1 - b;      // default: dense = dark, like the C-arm screen
         g = Math.pow(g, P.gamma);
-        g += P.noise * this.noise[noff + i];
+        g += P.noise * (0.35 + 0.9 * b) * this.noise[noff + i]; // fewer photons behind thick tissue = more grain
         if (Mt[i] > 0) g = this.invert ? 1 - (1 - g) * Math.exp(-P.steel * Mt[i]) : g * Math.exp(-P.steel * Mt[i]);
         g *= 1 - 0.16 * rr * rr;               // intensifier vignetting
         g *= Math.min(1, (1 - rr) * R / 3.5);  // soft (blurred) field edge

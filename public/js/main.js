@@ -4,7 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRR } from './drr.js';
 import { Monitor } from './monitor.js';
-import { viewGeom, viewLabel } from './carm.js';
+import { viewGeom, viewLabel, viewFrame } from './carm.js';
 
 const MODELS = 'models/elbow/';
 const VOL = 'volume/';
@@ -76,6 +76,7 @@ async function main() {
   // ulnar nerve not shown: it is still in the scanned pose (not bent to 130 deg yet)
 
   const iso = new THREE.Vector3().fromArray(hdr.isocentreMm).multiplyScalar(0.001);
+  const frame = viewFrame(rig.flexionAxis.direction);
   elbow.position.set(0, 1.0, 0).sub(iso.clone().applyEuler(elbow.rotation));
   controls.target.set(0, 1.0, 0); // isocentre (between the epicondyles)
 
@@ -108,7 +109,7 @@ async function main() {
 
   const angle = () => (state.view === 90 ? 90 : state.obl);
   function updateBeam() {
-    const g = viewGeom(angle(), iso);
+    const g = viewGeom(angle(), iso, frame);
     beamGeo.setFromPoints([g.src.clone().lerp(iso, 0.75), g.det.clone().lerp(iso, 0.4)]);
     $('viewname').textContent = viewLabel(angle());
   }
@@ -118,7 +119,7 @@ async function main() {
     $('shots').textContent = state.shots;
     $('busy').textContent = '☢';
     const wires = state.testWire ? [{ a: wireA, b: wireB, r: state.wireMm / 2000 }] : [];
-    drr.shoot(viewGeom(angle(), iso), wires, { label: viewLabel(angle()), count: state.shots });
+    drr.shoot(viewGeom(angle(), iso, frame), wires, { label: viewLabel(angle()), count: state.shots });
   }
 
   // ---------- controls ----------

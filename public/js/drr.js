@@ -155,7 +155,7 @@ export class DRR {
       uDetV: { value: new THREE.Vector3() },
       uStep: { value: sp * 0.5 },
       uMuW: { value: 20.0 },     // 0.02 per mm, as the hip simulator
-      uBoneGain: { value: 3.0 }, // as the hip simulator
+      uBoneGain: { value: 4.0 }, // hip simulator uses 3; children are imaged at lower kV, so bone stands out more
       uNCyl: { value: 0 },
       uCylA: { value: Array.from({ length: MAX_CYL }, () => new THREE.Vector3()) },
       uCylB: { value: Array.from({ length: MAX_CYL }, () => new THREE.Vector3()) },
@@ -196,8 +196,9 @@ export class DRR {
       this.canvases[v] = c;
     }
     this.job = null;
-    // same processing as the hip simulator (owner: its images look like real C-arm images)
-    this.params = { harm: 0.35, harmR: 30, blur: 0, sharp: 1.5, sharpR: 4, lo: 0.01, hi: 0.997, gamma: 0.8, noise: 0.02, steel: 1.6 };
+    // tuned to the owner's real paediatric C-arm images (Jones view and lateral): thickness gradient kept,
+    // glare round the limb, soft, low bone contrast, grain
+    this.params = { target: 0.45, ref: 0.35, glare: 0.1, glareR: 25, blur: 1, sharp: 1.2, sharpR: 3, gamma: 1.1, white: 0.96, noise: 0.03, steel: 1.6 };
     this.invert = false;
     this.sideLetter = 'L';
     this.onImage = null; // callback()
@@ -264,26 +265,32 @@ export class DRR {
     const sh = this.shots[view];
     if (!sh.has) return;
     const W = SIZE, N = W * W, L = sh.L, Mt = sh.M, A = this.A, B = this.B, T = this.T, P = this.params;
-    // "harmonisation": remove the slow soft-tissue thickness gradient (as C-arm processing does)
-    boxBlur(L, A, T, W, W, P.harmR);
-    boxBlur(A, B, T, W, W, P.harmR);
-    for (let i = 0; i < N; i++) A[i] = L[i] - P.harm * B[i];
-    // optional unsharpness (off by default)
+    // 1. unsharpness (focal spot + image intensifier)
+    A.set(L);
     for (let k = 0; k < 2 && P.blur > 0; k++) { boxBlur(A, B, T, W, W, P.blur); A.set(B); }
-    // edge enhancement
-    boxBlur(A, B, T, W, W, P.sharpR);
-    for (let i = 0; i < N; i++) A[i] = A[i] + P.sharp * (A[i] - B[i]);
-    // automatic brightness / contrast from values inside the round field (metal ignored)
-    const R = W / 2, R2 = (R - 4) * (R - 4);
+    // 2. automatic exposure (like the dose control): the thinner tissue in the centre of the field (P.ref quantile)
+    //    gets brightness P.target, so thick parts (arm + forearm overlap on the Jones view) go dark
+    const R = W / 2, Rc2 = (R * 0.5) ** 2;
     const samples = [];
     for (let y = 0; y < W; y += 3) for (let x = 0; x < W; x += 3) {
-      const dx = x - R + 0.5, dy = y - R + 0.5;
-      if (dx * dx + dy * dy < R2 && Mt[y * W + x] < 0.05) samples.push(A[y * W + x]);
+      const dx = x - R + 0.5, dy = y - R + 0.5, i = y * W + x;
+      if (dx * dx + dy * dy < Rc2 && Mt[i] < 0.05 && A[i] > 0.05) samples.push(A[i]);
     }
     samples.sort((a, b) => a - b);
-    const lo = samples[Math.floor(samples.length * P.lo)];
-    const hi = samples[Math.floor(samples.length * P.hi)];
-    const span = Math.max(1e-3, hi - lo);
+    const Lc = samples.length ? samples[Math.floor(samples.length * P.ref)] : 1;
+    const c = -Math.log(P.target) / Math.max(0.2, Lc);
+    // 3. X-ray intensity reaching the intensifier (tissue and steel)
+    for (let i = 0; i < N; i++) A[i] = Math.exp(-c * A[i] - P.steel * Mt[i]);
+    // 4. veiling glare: light spreads inside the intensifier, so tissue next to air is washed out
+    if (P.glare > 0) {
+      boxBlur(A, B, T, W, W, P.glareR);
+      boxBlur(B, T, this.L2 || (this.L2 = new Float32Array(N)), W, W, P.glareR);
+      for (let i = 0; i < N; i++) A[i] = (1 - P.glare) * A[i] + P.glare * T[i];
+    }
+    // 5. mild edge enhancement
+    boxBlur(A, B, T, W, W, P.sharpR);
+    for (let i = 0; i < N; i++) A[i] = A[i] + P.sharp * (A[i] - B[i]);
+    // 6. display
     const ctx = this.canvases[view].getContext('2d');
     const img = ctx.createImageData(W, W);
     const d = img.data;
@@ -294,14 +301,11 @@ export class DRR {
       const rr = Math.sqrt(dx * dx + dy * dy) / R;
       let g = 0;
       if (rr < 1) {
-        let b = (A[i] - lo) / span;
-        b = b < 0 ? 0 : b > 1 ? 1 : b;
-        g = this.invert ? b : 1 - b;      // default: dense = dark, like the C-arm screen
-        g = Math.pow(g, P.gamma);
-        g += P.noise * this.noise[noff + i];
-        if (Mt[i] > 0) g = this.invert ? 1 - (1 - g) * Math.exp(-P.steel * Mt[i]) : g * Math.exp(-P.steel * Mt[i]);
-        g *= 1 - 0.16 * rr * rr;               // intensifier vignetting
-        g *= Math.min(1, (1 - rr) * R / 3.5);  // soft (blurred) field edge
+        g = Math.pow(Math.max(0, A[i]), P.gamma) * P.white;   // air = P.white
+        g += P.noise * (0.6 + 0.8 * (1 - g)) * this.noise[noff + i]; // fewer photons in dark areas = more grain
+        g *= 1 - 0.12 * rr * rr;               // intensifier vignetting
+        if (this.invert) g = 1 - g;
+        g *= Math.min(1, (1 - rr) * R / 3.5);  // soft field edge
         g = g < 0 ? 0 : g > 1 ? 1 : g;
       }
       const v = Math.round(g * 255);

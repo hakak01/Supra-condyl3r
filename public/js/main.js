@@ -140,6 +140,9 @@ async function main() {
   // contrast tuning (to match real paediatric C-arm images by eye)
   const tune = (id, set) => { $(id).oninput = e => { set(+e.target.value); drr.reprocess(); monitor.imageUpdated(); }; };
   $('bone').oninput = e => { drr.uniforms.uBoneGain.value = +e.target.value; };
+  tune('target', v => { drr.params.target = v; });
+  tune('glare', v => { drr.params.glare = v; });
+  tune('blur', v => { drr.params.blur = v; });
   tune('sharp', v => { drr.params.sharp = v; });
   tune('noise', v => { drr.params.noise = v; });
   tune('gamma', v => { drr.params.gamma = v; });

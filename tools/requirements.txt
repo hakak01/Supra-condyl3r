@@ -3,3 +3,8 @@ pymeshlab
 numpy
 scipy
 scikit-image
+PyMaxflow
+embreex
+shapely
+manifold3d
+matplotlib

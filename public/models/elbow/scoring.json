@@ -1,0 +1,15 @@
+{
+ "_note": "made by tools/prep_phase3.py; mm, model frame of rig.json",
+ "nerveFile": "ulnar_nerve_130.glb",
+ "fractureSection": {
+  "axis": [
+   0.9726,
+   -0.2324,
+   0.0
+  ],
+  "axisIs": "AP-image horizontal (+ = lateral), from fracturePlane.point",
+  "medialMm": -19.7,
+  "lateralMm": 17.3,
+  "widthMm": 36.9
+ }
+}

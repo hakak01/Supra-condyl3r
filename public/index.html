@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Supracondylar pinning trainer — C-arm test</title>
+  <title>Supracondylar pinning trainer — test mode</title>
   <script type="importmap">
     {
       "imports": {
@@ -26,19 +26,38 @@
     #live canvas { width: 100%; display: block; border-radius: 50%; }
     #loading { position: fixed; inset: 0; display: grid; place-items: center; font-size: 20px; background: #2a3036; }
     small { color: #9fb0b8; }
+    #wui { position: fixed; left: 8px; bottom: 8px; background: #101619e6; padding: 10px; border-radius: 8px; width: 270px; }
+    #wui button { font: 600 14px system-ui; padding: 6px 8px; border-radius: 6px; border: 1px solid #4a5a62; background: #1d282e; color: #e8eef2; cursor: pointer; }
+    #wui button:disabled { opacity: 0.4; cursor: default; }
+    #wui label { display: block; margin-top: 6px; }
+    #wui input[type=range] { width: 100%; }
+    #drill { width: 100%; margin-top: 6px; background: #2d5a30 !important; font-size: 17px !important; touch-action: none; user-select: none; }
+    #finish { width: 100%; margin-top: 6px; background: #2d4f80 !important; }
+    #wstate { margin-top: 4px; min-height: 2.6em; color: #cfe3ea; }
+    #wstate.bending { color: #ff5a4a; font-weight: 700; }
+    #wlist div { display: flex; justify-content: space-between; align-items: center; margin-top: 3px; }
+    #wlist button { font-size: 12px !important; padding: 2px 6px !important; }
+    #score { position: fixed; inset: 4% 4%; overflow: auto; background: #101619f5; padding: 16px 20px; border-radius: 10px; }
+    #score table { border-collapse: collapse; width: 100%; }
+    #score td { padding: 6px 8px; border-top: 1px solid #2e3a40; vertical-align: top; }
+    #score .dot { width: 14px; height: 14px; border-radius: 50%; display: inline-block; }
+    #score .good { background: #3fbf5a; } #score .warn { background: #e0a020; } #score .bad { background: #e5483a; } #score .info { background: #7a8a92; }
+    #score .ref { color: #8fa2aa; font-size: 12px; }
+    #score button { font: 600 15px system-ui; padding: 7px 12px; border-radius: 6px; border: 1px solid #4a5a62; background: #1d282e; color: #e8eef2; cursor: pointer; margin: 10px 8px 0 0; }
   </style>
 </head>
 <body>
   <div id="ui">
     <div class="row"><button id="ap">AP</button><button id="lat">LATERAL</button><span id="viewname"></span></div>
-    <label>Oblique from AP: <span id="oblv">0°</span> <small>(+ = tube to lateral)</small>
-      <input id="obl" type="range" min="-45" max="45" step="5" value="0"></label>
     <button id="shoot">☢ SHOOT <small>(space bar)</small></button>
     <div class="row" style="margin-top:6px">Shots: <b id="shots">0</b> <span id="busy"></span></div>
+    <details id="more" open><summary>More settings</summary>
+    <label>Oblique from AP: <span id="oblv">0°</span> <small>(+ = tube to lateral)</small>
+      <input id="obl" type="range" min="-45" max="45" step="5" value="0"></label>
     <label><input id="invert" type="checkbox"> Invert image</label>
     <label><input id="skin" type="checkbox" checked> Show skin</label>
     <label>K-wire diameter <select id="wired"><option value="1.6">1.6 mm</option><option value="2.0">2.0 mm</option></select></label>
-    <label><input id="testwire" type="checkbox"> Test wire (check only)</label>
+    <label><input id="nerve" type="checkbox"> Show ulnar nerve <small>(teaching only)</small></label>
     <details><summary>Contrast tuning</summary>
       <label>Bone density <small>(next shot)</small><input id="bone" type="range" min="1" max="6" step="0.1" value="4"></label>
       <label>Brightness<input id="target" type="range" min="0.2" max="0.7" step="0.01" value="0.45"></label>
@@ -48,7 +67,21 @@
       <label>Noise<input id="noise" type="range" min="0" max="0.08" step="0.005" value="0.03"></label>
       <label>Gamma<input id="gamma" type="range" min="0.4" max="1.6" step="0.05" value="1.1"></label>
     </details>
+    </details>
   </div>
+  <div id="wui">
+    <div class="row"><b>K-wire</b> <small id="wcount"></small></div>
+    <div id="wstate"></div>
+    <label>AP view: angle to shaft <b id="apv"></b> <small>(+ = towards medial)</small>
+      <input id="apang" type="range" min="-80" max="80" step="1" value="35"></label>
+    <label>Lateral view: angle to shaft <b id="latv"></b> <small>(+ = towards posterior)</small>
+      <input id="latang" type="range" min="-60" max="60" step="1" value="0"></label>
+    <button id="drill">DRILL <small>(hold, or D key)</small></button>
+    <div class="row" style="margin-top:6px"><button id="leave">Leave wire</button><button id="withdraw">Withdraw</button><button id="online">Back on line</button></div>
+    <div id="wlist"></div>
+    <button id="finish">Finish → score</button>
+  </div>
+  <div id="score" hidden></div>
   <div id="live"></div>
   <div id="loading">Loading elbow…</div>
   <script type="module" src="./js/main.js"></script>

@@ -4,18 +4,15 @@
 - [x] 0 Repo set up
 - [x] 1 Mesh preparation (split, fracture cut, rig, skin)
 - [x] 2 Simulated C-arm (DRR) — reduction approved by owner
-- [ ] 3 Wire logic + scoring (phone/desktop test mode)
+- [x] 3 Wire logic + scoring (phone/desktop test mode) — awaiting owner check
 - [ ] 4 Mixed reality on Quest 3 (calibration, rice box, haptics)
 - [ ] 5 Polish + deploy
 
-## Last session (2, continued)
-Done: tools/build_volume.py -> public/volume/elbow.raw.gz + elbow.json (0.5 mm, 8-bit, bones at 130°). Browser test page public/index.html: js/drr.js (GPU ray-march, wires as steel cylinders), js/carm.js, js/monitor.js (live + previous screens); drr.js, monitor.js, lib/three copied from hakak01/hip-fracture-vr.
-Final look matched to owner's real Jones-view and lateral images: volume Hounsfield-coded (HU = v*12-1000) with hip-simulator attenuation (0.02/mm water, bone gain 4 for child/low kV); processing = auto-exposure on centre tissue -> intensity -> 10% glare -> blur -> edge 1.2 -> gamma 1.1 + grain (thickness gradient kept, no harmonisation). Anatomy: shafts extended past the field, child-size soft tissue + fat layer, cortex 0.7-2 mm, medullary canal, trabecular texture, faint fracture line; views aligned to flexion axis. Preview: docs/carm_test.png.
-Next: Phase 3 (wire logic + scoring). Run locally: python3 -m http.server -d public, open localhost:8000.
-Problems / decisions for owner:
-- Owner chose to REDUCE: prep_mesh step7b flexes distal fragment + forearm 29.7° about the posterior hinge (anterior gap was 8.4 mm; AHL now crosses capitellum at 45%). Fragment faces re-fitted (trim 418 / fill 376 mm3). Coronal alignment (Baumann) and rotation kept as scanned: owner to check on docs/ap_extended.png (tools/check_ap_extended.py: elbow straightened, true AP; carrying angle there is not real, hinge axis is a guess). Owner measured Baumann (humerocapitellar) 77° = within normal 64-81°; owner chose to keep 77° and APPROVED the reduction. Next: phase 3. X-ray: fossae rebuilt from epicondyle landmarks, hourglass visible on true lateral.
-- Check docs/carm_test.png against real images; fine-tune with the "Contrast tuning" sliders and send values.
-- X-ray soft tissue is wider than skin.glb on the arm/forearm (skin.glb is a 10 mm shell); skin.glb unchanged, lateral condyle entry area same.
-- Volume is 21 M voxels: check C-arm speed on Quest in phase 4.
-- Ulnar nerve still in scanned pose, hidden (needs bending in phase 3). Oblique +: tube to lateral.
-- pymeshlab needs `apt-get install libopengl0` in a fresh container.
+## Last session (3)
+Done: tools/prep_phase3.py -> ulnar_nerve_130.glb (nerve twisted about the flexion axis: humeral part fixed, forearm part +59.55°, blended behind the medial epicondyle; stretches 15 mm, real ~5 mm) + scoring.json (fracture section ends on AP: medial -19.7, lateral +17.3 mm). js/wire.js (ray tests on bone meshes, states, 1 mm drill, line lock, bending >3 mm/>5°, leave/withdraw, max 4), js/score.js (9 items + refs), test UI in index.html/main.js (tap skin, AP/lateral angle sliders, hold DRILL or D key, Finish -> score). Headless test passed: docs/wires_test.png, docs/score_test.png.
+Next: owner checks the test mode (python3 -m http.server -d public, open localhost:8000), then Phase 4 (Quest 3).
+Decisions for owner to confirm:
+- A "pass" = a wire withdrawn after it entered bone (withdrawing from soft tissue is free).
+- Columns = wire inside the proximal fragment in its medial/lateral third (AP, width at the fracture). Engage a fragment = >=5 mm of bone in it. Bicortical = leaves the proximal fragment >2 mm above the fracture plane.
+- Crossing (item 6) = centre-to-centre distance of two wires at the fracture plane < 2 mm. Lateral wires are also listed under item 7 if <3 mm from the nerve.
+Problems: ray tests take ~13 ms per slider move (fine on desktop; check on Quest). Phone: panels still cover the left side. pymeshlab needs `apt-get install libopengl0` in a fresh container.

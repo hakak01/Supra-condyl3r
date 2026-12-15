@@ -1,10 +1,13 @@
-// Phase 2 desktop/phone test page: elbow models + simulated C-arm (shoot AP / lateral / oblique).
+// Desktop/phone test mode: elbow models + simulated C-arm (phase 2) + K-wires and score (phase 3).
+// Tap the skin = entry point; two sliders = wire direction (angles on the AP and lateral images); DRILL = 1 mm steps.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRR } from './drr.js';
 import { Monitor } from './monitor.js';
 import { viewGeom, viewLabel, viewFrame } from './carm.js';
+import { RayModel, WireLogic, MAX_WIRES } from './wire.js';
+import { scoreConstruct } from './score.js';
 
 const MODELS = 'models/elbow/';
 const VOL = 'volume/';
@@ -19,7 +22,8 @@ async function gunzip(buf) {
   return gunzipSync(new Uint8Array(buf));
 }
 
-const state = { view: 0, obl: 0, shots: 0, wireMm: 1.6, testWire: false };
+const state = { view: 0, obl: 0, shots: 0, wireMm: 1.6, apAng: 35, latAng: 0 };
+const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // ---------- scene ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -46,7 +50,8 @@ scene.add(elbow);
 const mm = new THREE.Group(); mm.scale.setScalar(0.001); elbow.add(mm); // GLBs are in mm: divide by 1000 once, here
 
 async function main() {
-  const [rig, hdr] = await Promise.all([fetch(MODELS + 'rig.json').then(r => r.json()), fetch(VOL + 'elbow.json').then(r => r.json())]);
+  const [rig, hdr, sc] = await Promise.all([MODELS + 'rig.json', VOL + 'elbow.json', MODELS + 'scoring.json'].map(f => fetch(f).then(r => r.json())));
+  const NERVE = sc.nerveFile.replace('.glb', ''); // ulnar nerve bent to 130 deg (tools/prep_phase3.py)
   const loader = new GLTFLoader();
   const bone = new THREE.MeshStandardMaterial({ color: 0xe8dcc0, roughness: 0.6 });
   const skinMat = new THREE.MeshStandardMaterial({ color: 0xe8b8a0, roughness: 0.7, transparent: true, opacity: 0.25, depthWrite: false });
@@ -55,7 +60,8 @@ async function main() {
   const toSkinPose = new THREE.Matrix4().makeTranslation(p.x, p.y, p.z)
     .multiply(new THREE.Matrix4().makeRotationAxis(ax, THREE.MathUtils.degToRad(rig.forearmRotationToSkinPoseDeg)))
     .multiply(new THREE.Matrix4().makeTranslation(-p.x, -p.y, -p.z));
-  const parts = ['humerus_proximal', 'humerus_distal', 'ulna', 'radius', 'skin'];
+  const nerveMat = new THREE.MeshStandardMaterial({ color: 0xf2d230, roughness: 0.5 });
+  const parts = ['humerus_proximal', 'humerus_distal', 'ulna', 'radius', 'skin', NERVE];
   const [vol, ...glbs] = await Promise.all([
     fetch(VOL + hdr.file).then(r => r.arrayBuffer()).then(gunzip),
     ...parts.map(n => loader.loadAsync(MODELS + n + '.glb')),
@@ -66,14 +72,14 @@ async function main() {
     g.scene.traverse(o => {
       if (!o.isMesh) return;
       if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
-      o.material = n === 'skin' ? skinMat : bone;
+      o.material = n === 'skin' ? skinMat : n === NERVE ? nerveMat : bone;
       if (n === 'skin') o.renderOrder = 1;
     });
     if (rig.forearmParts.includes(n)) g.scene.applyMatrix4(toSkinPose); // scanned pose -> 130 deg (as the volume)
     mm.add(g.scene);
     meshes[n] = g.scene;
   });
-  // ulnar nerve not shown: it is still in the scanned pose (not bent to 130 deg yet)
+  meshes[NERVE].visible = false; // teaching only (checkbox)
 
   const iso = new THREE.Vector3().fromArray(hdr.isocentreMm).multiplyScalar(0.001);
   const frame = viewFrame(rig.flexionAxis.direction);
@@ -95,17 +101,84 @@ async function main() {
   const beam = new THREE.Line(beamGeo, new THREE.LineBasicMaterial({ color: 0xffd040 }));
   elbow.add(beam);
 
-  // debug test wire (lateral entry pin) to check the wire drawing; real wires come in phase 3
-  const wireA = new THREE.Vector3(47, 61, 76).multiplyScalar(0.001), wireB = new THREE.Vector3(6, 60, 118).multiplyScalar(0.001);
-  const wireMesh = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 12), new THREE.MeshStandardMaterial({ color: 0x9aa4aa, metalness: 0.8, roughness: 0.3 }));
-  elbow.add(wireMesh);
-  function updateWire() {
-    const r = state.wireMm / 2000, d = wireB.clone().sub(wireA);
-    wireMesh.scale.set(r, d.length(), r);
-    wireMesh.position.copy(wireA).addScaledVector(d, 0.5);
-    wireMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
-    wireMesh.visible = state.testWire;
+  // ---------- K-wires (phase 3): logic in mm, model frame ----------
+  mm.updateMatrixWorld(true);
+  const mmGeo = n => { // geometry of a loaded part baked into the mm model frame (forearm already in the 130 deg pose)
+    const inv = mm.matrixWorld.clone().invert(), gs = [];
+    meshes[n].traverse(o => { if (o.isMesh) gs.push(o.geometry.clone().applyMatrix4(inv.clone().multiply(o.matrixWorld))); });
+    return gs[0];
+  };
+  const bonesRM = new RayModel(['humerus_proximal', 'humerus_distal', 'ulna', 'radius'].map(name => ({ name, geometry: mmGeo(name) })));
+  const skinRM = new RayModel([{ name: 'skin', geometry: mmGeo('skin') }]);
+  const nerveGeo = mmGeo(NERVE), npos = nerveGeo.attributes.position;
+  const nerveVerts = new Float32Array(npos.count * 3);
+  for (let i = 0; i < npos.count; i++) nerveVerts.set([npos.getX(i), npos.getY(i), npos.getZ(i)], 3 * i);
+  const logic = new WireLogic(bonesRM, skinRM);
+  const fp = rig.fracturePlane;
+  const ctx = {
+    fpP: new THREE.Vector3().fromArray(fp.point), fpN: new THREE.Vector3().fromArray(fp.normal).normalize(),
+    lat: new THREE.Vector3().fromArray(sc.fractureSection.axis).normalize(), sec: sc.fractureSection, widthMm: rig.fractureWidthMm,
+    iso: new THREE.Vector3().fromArray(hdr.isocentreMm), nerve: new RayModel([{ name: 'nerve', geometry: nerveGeo }]), nerveVerts,
+  };
+  const sideOf = w => (w.entry.clone().sub(ctx.iso).dot(ctx.lat) >= 0 ? 'lateral' : 'medial');
+
+  // slider angles = wire angle to the humeral shaft as seen on the AP image (+ medial) and on the lateral image (+ posterior)
+  const SH = new THREE.Vector3().fromArray(hdr.humeralAxis).normalize();
+  const LA = new THREE.Vector3().fromArray(rig.flexionAxis.direction); LA.addScaledVector(SH, -LA.dot(SH)).normalize();
+  const PO = new THREE.Vector3().crossVectors(SH, LA);
+  const D2R = THREE.MathUtils.degToRad, R2D = THREE.MathUtils.radToDeg;
+  const sliderDir = () => SH.clone().addScaledVector(LA, -Math.tan(D2R(state.apAng))).addScaledVector(PO, Math.tan(D2R(state.latAng))).normalize();
+  const setSliders = d => {
+    state.apAng = Math.round(R2D(Math.atan2(-d.dot(LA), d.dot(SH)))); state.latAng = Math.round(R2D(Math.atan2(d.dot(PO), d.dot(SH))));
+    $('apang').value = state.apAng; $('latang').value = state.latAng;
+  };
+
+  const steel = new THREE.MeshStandardMaterial({ color: 0x9aa4aa, metalness: 0.8, roughness: 0.3 });
+  const bentMat = new THREE.MeshStandardMaterial({ color: 0xff3020, roughness: 0.5 });
+  const Y = new THREE.Vector3(0, 1, 0);
+  const wireMeshes = [...Array(MAX_WIRES + 1)].map(() => {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 12), steel); m.visible = false; mm.add(m); return m;
+  });
+  function drawWires() {
+    const all = logic.all();
+    wireMeshes.forEach((m, i) => {
+      const w = all[i]; m.visible = !!w; if (!w) return;
+      const a = w.hub, d = w.tip.sub(a);
+      m.scale.set(w.diam / 2, d.length(), w.diam / 2);
+      m.position.copy(a).addScaledVector(d, 0.5);
+      m.quaternion.setFromUnitVectors(Y, d.normalize());
+      m.material = w === logic.active && logic.bending ? bentMat : steel;
+    });
   }
+  function refreshUI(err) {
+    const st = logic.state(), w = logic.active;
+    $('wstate').textContent = err || st.text;
+    $('wstate').className = err || st.key === 'bending' ? 'bending' : '';
+    $('wcount').textContent = `${logic.wires.length}/${MAX_WIRES} wires left in · passes ${logic.passes}`;
+    $('drill').disabled = !w; $('withdraw').disabled = !w; $('leave').disabled = !w || w.depth === 0; $('online').disabled = !w?.locked;
+    $('apv').textContent = state.apAng + '°'; $('latv').textContent = state.latAng + '°';
+    $('wlist').replaceChildren(...logic.wires.map((x, i) => {
+      const row = document.createElement('div'), b = document.createElement('button');
+      row.innerHTML = `<span>W${i + 1} ${sideOf(x)}, ${x.diam} mm, ${x.depth.toFixed(0)} mm deep</span>`;
+      b.textContent = 'Withdraw'; b.onclick = () => { logic.withdraw(x); refreshUI(); };
+      row.appendChild(b); return row;
+    }));
+    drawWires();
+  }
+
+  // tap (not drag) on the skin = entry point of a new wire
+  const camRay = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  let down = null;
+  renderer.domElement.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+  renderer.domElement.addEventListener('pointerup', e => {
+    if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6 || performance.now() - down.t > 500) return;
+    const r = renderer.domElement.getBoundingClientRect();
+    ndc.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
+    camRay.setFromCamera(ndc, camera);
+    const inv = mm.matrixWorld.clone().invert();
+    const hit = skinRM.pick(camRay.ray.origin.clone().applyMatrix4(inv), camRay.ray.direction.clone().transformDirection(inv));
+    if (hit) refreshUI(logic.place(hit.point, hit.normal, sliderDir(), state.wireMm));
+  });
 
   const angle = () => (state.view === 90 ? 90 : state.obl);
   function updateBeam() {
@@ -118,7 +191,7 @@ async function main() {
     state.shots++;
     $('shots').textContent = state.shots;
     $('busy').textContent = '☢';
-    const wires = state.testWire ? [{ a: wireA, b: wireB, r: state.wireMm / 2000 }] : [];
+    const wires = logic.all().map(w => ({ a: w.hub.multiplyScalar(0.001), b: w.tip.multiplyScalar(0.001), r: w.diam / 2000 })); // mm -> m
     drr.shoot(viewGeom(angle(), iso, frame), wires, { label: viewLabel(angle()), count: state.shots });
   }
 
@@ -132,11 +205,44 @@ async function main() {
   $('lat').onclick = () => setView(90);
   $('obl').oninput = e => { state.obl = +e.target.value; $('oblv').textContent = state.obl + '°'; updateBeam(); };
   $('shoot').onclick = shoot;
-  addEventListener('keydown', e => { if (e.code === 'Space' && e.target.tagName !== 'INPUT') { e.preventDefault(); shoot(); } });
+  addEventListener('keydown', e => {
+    if (e.code === 'Space' && e.target.tagName !== 'INPUT') { e.preventDefault(); shoot(); }
+    if (e.code === 'KeyD' && $('score').hidden) drillOnce();
+  });
   $('invert').onchange = e => { drr.invert = e.target.checked; drr.reprocess(); monitor.imageUpdated(); };
   $('skin').onchange = e => { meshes.skin.visible = e.target.checked; };
-  $('wired').onchange = e => { state.wireMm = +e.target.value; updateWire(); };
-  $('testwire').onchange = e => { state.testWire = e.target.checked; updateWire(); };
+  $('wired').onchange = e => { state.wireMm = +e.target.value; if (logic.active && !logic.active.locked) logic.active.diam = state.wireMm; refreshUI(); };
+  $('nerve').onchange = e => { meshes[NERVE].visible = e.target.checked; };
+  // wire controls
+  const onAngle = () => { state.apAng = +$('apang').value; state.latAng = +$('latang').value; logic.aim(sliderDir()); refreshUI(); };
+  $('apang').oninput = onAngle; $('latang').oninput = onAngle;
+  $('online').onclick = () => { setSliders(logic.active.dir); onAngle(); };
+  $('leave').onclick = () => { logic.leave(); refreshUI(); };
+  $('withdraw').onclick = () => { logic.withdraw(); refreshUI(); };
+  let hold = null;
+  const stopHold = () => { clearInterval(hold); hold = null; };
+  function drillOnce() {
+    const err = logic.drill(); refreshUI(err);
+    if (err || logic.state().key === 'cortex') stopHold(); // stop at the near cortex: press again to drill into bone
+  }
+  $('drill').addEventListener('pointerdown', e => { e.preventDefault(); stopHold(); drillOnce(); hold = setInterval(drillOnce, 150); });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => $('drill').addEventListener(ev, stopHold));
+  $('finish').onclick = () => {
+    if (logic.active) { if (logic.active.depth > 0) logic.leave(); else logic.withdraw(); }
+    const { items, lines } = scoreConstruct(logic.wires, ctx, { shots: state.shots, passes: logic.passes });
+    const el = $('score');
+    el.innerHTML = '<h2 style="margin-top:0">Score</h2><table>' + items.map((it, i) => `<tr><td><span class="dot ${it.status}"></span></td>`
+      + `<td><b>${i + 1}. ${esc(it.title)}</b><br>${esc(it.value)}<br><small>${esc(it.reason)}</small>`
+      + (it.ref ? `<div class="ref">${esc(it.ref)}</div>` : '') + '</td></tr>').join('') + '</table>'
+      + '<h3>Wires</h3>' + (lines.map(l => `<div>${esc(l)}</div>`).join('') || 'none')
+      + '<div><button id="sclose">Back to the case</button><button id="sreset">Start again</button></div>';
+    el.hidden = false; refreshUI();
+    $('sclose').onclick = () => { el.hidden = true; };
+    $('sreset').onclick = () => {
+      logic.wires = []; logic.active = null; logic.passes = 0; logic.bending = null;
+      state.shots = 0; $('shots').textContent = 0; el.hidden = true; refreshUI();
+    };
+  };
   // contrast tuning (to match real paediatric C-arm images by eye)
   const tune = (id, set) => { $(id).oninput = e => { set(+e.target.value); drr.reprocess(); monitor.imageUpdated(); }; };
   $('bone').oninput = e => { drr.uniforms.uBoneGain.value = +e.target.value; };
@@ -146,7 +252,9 @@ async function main() {
   tune('sharp', v => { drr.params.sharp = v; });
   tune('noise', v => { drr.params.noise = v; });
   tune('gamma', v => { drr.params.gamma = v; });
-  updateWire(); setView(0);
+  setSliders(sliderDir()); refreshUI(); setView(0);
+  if (innerWidth < 600) $('more').open = false; // phone: leave room to tap the arm
+  if (location.search.includes('debug')) window.trainer = { logic, ctx, camera, mm, rig, state, sliderDir }; // for automated tests
   $('loading').remove();
 
   renderer.setAnimationLoop(() => {

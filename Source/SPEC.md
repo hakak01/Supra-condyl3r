@@ -1,0 +1,80 @@
+# SPEC.md — Supracondylar MR Pinning Trainer, version 1
+
+## 0. Scope of version 1
+- ONE case: Gartland III posteromedial (extension type), already reduced.
+- Task: closed lateral-entry pinning under simulated C-arm. Medial pin allowed but flagged for ulnar nerve risk.
+- Elbow fixed in hyperflexion (default 130°, adjustable 90–140° in settings). Forearm rotation (pronation): NOT in v1.
+- Out of scope for v1: reduction manoeuvres, other Gartland types, flexion type, vessels other than as listed, forearm rotation.
+
+## 1. Phase 1 — Mesh preparation (tools/prep_mesh.py)
+Input: source/supracondylar_model.stl (mm, 525k triangles).
+Known facts (already checked): 3 connected parts —
+ a) radius: separate, watertight, ~96k triangles
+ b) one fused, non-watertight part = humerus + ulna + ulnar nerve, ~429k triangles, ~161 mm long
+ c) a 0.5 mm speck → delete
+The humerus shows a supracondylar fracture line with a small step, but the distal fragment is fused to the shaft.
+
+Steps:
+1. Delete speck. Keep radius.
+2. Split the fused part into humerus, ulna, ulnar nerve. Method: voxelise at 0.3 mm, erode to break thin bridges, label components, grow labels back (watershed on distance map), map ORIGINAL triangles to labels. Keep original surface detail.
+3. Find the fracture surface on the humerus (gap/step at the metaphysis) and split into humerus_proximal and humerus_distal along the real fracture surface, not a flat plane. Save a PNG of the proposed cut (AP + lateral) and WAIT for the owner's OK before continuing.
+4. Fill holes, fix normals, make each part watertight. Decimate each to ≤60k triangles (nerve ≤10k).
+5. Determine side (left/right) from anatomy (olecranon posterior, ulnar nerve medial, capitellum lateral). Report the reasoning in 2 lines.
+6. Fit the elbow flexion axis: sphere fit to capitellum + circle fit to trochlear groove; axis = line through both centres. Save axis in public/models/elbow/rig.json.
+7. Measure humeral width (medial to lateral cortex) at the fracture level → rig.json ("fractureWidthMm"). Save fracture plane approximation (point + normal) → rig.json.
+8. Make a soft-tissue envelope: smooth offset surface around all bones (~10 mm, thinner over the olecranon and epicondyles, ~6 mm), in the 130° flexed pose, ≤30k triangles → skin.glb.
+9. Export GLB in public/models/elbow/: humerus_proximal, humerus_distal, ulna, radius, ulnar_nerve, skin. One shared frame, mm → m at load.
+10. Previews in docs/: AP, lateral, each part coloured.
+11. CREDITS.md as in CLAUDE.md, listing the changes.
+
+## 2. Phase 2 — Simulated C-arm (DRR)
+- tools/build_volume.py: from the bone meshes (in the 130° pose) build a density volume, 0.5 mm voxels, cropped to the elbow, 8-bit. Cortex = outer ~1.0 mm shell (high density), cancellous inside (lower), soft tissue from skin.glb (low). Store as compressed raw + JSON header in public/volume/.
+- Browser: GPU ray-march in a WebGL2 3D texture, Beer-Lambert: I = exp(−Σ μ·dl). K-wires added analytically as very dense cylinders (diameter from settings).
+- Image made ONLY when "shoot" is pressed (like the foot pedal), 512×512, not every frame. Count shots (radiation score).
+- Default display like a C-arm: bone dark, metal black, soft tissue light; "invert" toggle. Round image with a black circular mask, slight noise and edge blur.
+- Views: AP (beam through the hyperflexed elbow, Jones-type view), lateral, and oblique slider −45° to +45° from AP (needed to judge column engagement).
+- Display: a virtual C-arm monitor floating in the room (reuse the monitor from hakak01/hip-fracture-vr if access is given).
+- Tuning: owner may put real paediatric C-arm images in docs/private/ (not in git). Match contrast by eye; do not copy them into the app.
+
+## 3. Phase 3 — Wire logic + scoring (test on phone/desktop first, no headset)
+Test mode (non-XR): tap an entry point on the skin, then two sliders (direction angles) and a "drill" button that advances the wire in 1 mm steps. Shows the same C-arm and score.
+
+Wire behaviour:
+- K-wire diameter: 1.6 mm default; 2.0 mm option (BOAST recommends 2 mm).
+- States: outside → in soft tissue → near cortex hit → drilling (advances only while trigger held) → far cortex exit → stop/leave.
+- Once the tip is in bone the wire line is LOCKED. If the rod moves off the line by >3 mm or >5°, show "wire bending" in red and do not move the wire.
+- "Leave wire" keeps it in place; "Withdraw" removes it fully (counts as a pass).
+- Max 4 wires.
+
+Score panel (shown on "Finish"), each item with a one-line reason:
+1. Number of wires: 3 lateral-entry wires recommended for type III. [Sankar 2007; JBJS EST 2018]
+2. Each wire engages BOTH fragments. [Sankar 2007; Skaggs 2004]
+3. Bicortical fixation: at least 2 wires cross the far cortex of the proximal fragment. [Sankar 2007]
+4. Columns: wires engage both the medial and lateral columns proximal to the fracture. [Skaggs 2004]
+5. Pin spread at the fracture plane, measured on the AP projection: goal ≥13 mm OR ≥1/3 of humeral width at the fracture (use fractureWidthMm). Show spread in mm and as % of width. Fractures that lost reduction averaged ~28% vs ~36% in those that held. [Pennock 2014]
+6. Wires should not cross each other at the fracture plane (crossing at the fracture gives poor rotational control). Flag if two wires pass within 2 mm of each other at the fracture plane.
+7. Medial-entry wire: report closest distance to the ulnar nerve; red if <3 mm or if it passes through the nerve mesh. Note that ulnar nerve risk rises with the elbow hyperflexed.
+8. Number of C-arm shots and number of wire passes (withdrawals).
+9. Wire too long beyond the far cortex: flag if >5 mm out.
+
+## 4. Phase 4 — Mixed reality on Quest 3
+- WebXR immersive-ar, passthrough on, local-floor. "Exit MR" button always visible (reuse from hip-fracture-vr if possible).
+- Rod-tip calibration: pivot calibration — owner holds the rod tip still in a small dent and rotates the controller for ~5 s; solve the tip offset by least squares. Show the error in mm; accept if <2 mm. Save in localStorage.
+- Box calibration: touch the rod tip to 3 marked points on the box top (front-left corner, front-right corner, back-left corner). Build the box frame from these. Save in localStorage. "Re-calibrate box" button.
+- Placement: the virtual elbow sits inside the box, lateral side UP, so the lateral skin surface lies exactly on the cloth top. Humerus long axis along the box length. Small nudge controls (±1 mm, ±1°) for fine fit.
+- The skin can be shown, faded (slider) or hidden to see bones, wires and the ulnar nerve.
+- Controls (right controller = wire driver): trigger = drill; A = leave wire; B = withdraw. Left controller: X = shoot C-arm; Y = switch view (AP / lateral / oblique); thumbstick = oblique angle; grip = show/hide skin.
+- Haptics on the right controller: short pulse at skin entry, stronger pulse at cortex contact, steady buzz while drilling, sharp pulse at far-cortex exit, warning buzz near the ulnar nerve.
+- Rice gives soft-tissue resistance only; bone feel comes from haptics and the wire lock. State this in the help panel.
+
+## 5. Phase 5 — Polish
+- Start screen: Calibrate → Practise → Score. Reset case button.
+- Help panel with the controls.
+- GitHub Pages deploy; check it opens on the Quest browser and on a phone (test mode).
+
+## References (for the score text)
+- Sankar WN, Hebela NM, Skaggs DL, Flynn JM. Loss of pin fixation in displaced supracondylar humeral fractures in children: causes and prevention. J Bone Joint Surg Am 2007;89:713–717.
+- Skaggs DL et al. Lateral-entry pin fixation in the management of supracondylar fractures in children. J Bone Joint Surg Am 2004;86:702–707.
+- Pennock AT et al. Potential causes of loss of reduction in supracondylar humerus fractures. J Pediatr Orthop 2014.
+- Closed reduction and percutaneous pinning of pediatric supracondylar humeral fractures. JBJS Essent Surg Tech 2018;8(2):e10.
+- BOAST: Supracondylar fractures in the humerus in children (British Orthopaedic Association).

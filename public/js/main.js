@@ -9,6 +9,7 @@ import { viewGeom, viewLabel, viewFrame } from './carm.js';
 import { RayModel, WireLogic, MAX_WIRES } from './wire.js';
 import { scoreConstruct } from './score.js';
 import { setupMR } from './xrmode.js';
+import { CArmModel, makeRoom } from './theatre.js';
 
 const MODELS = 'models/elbow/';
 const VOL = 'volume/';
@@ -37,7 +38,7 @@ scene.background = new THREE.Color(0x2a3036);
 scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.6));
 const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(1, 2, 1.5); scene.add(sun);
 const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.01, 20);
-camera.position.set(0.15, 1.15, 0.55);
+camera.position.set(-0.1, 1.4, 0.52);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0.1, 1.08, -0.1);
 addEventListener('resize', () => {
@@ -45,9 +46,8 @@ addEventListener('resize', () => {
   renderer.setSize(innerWidth, innerHeight);
 });
 
-// elbow frame (rig.json axes, metres). World is y-up, so proximal (+z) points up.
+// elbow frame (rig.json axes, metres). World is y-up; the elbow lies on the side table (placed in main()).
 const elbow = new THREE.Group();
-elbow.rotation.x = -Math.PI / 2;
 scene.add(elbow);
 const mm = new THREE.Group(); mm.scale.setScalar(0.001); elbow.add(mm); // GLBs are in mm: divide by 1000 once, here
 
@@ -85,14 +85,28 @@ async function main() {
 
   const iso = new THREE.Vector3().fromArray(hdr.isocentreMm).multiplyScalar(0.001);
   const frame = viewFrame(rig.flexionAxis.direction);
-  elbow.position.set(0, 1.0, 0).sub(iso.clone().applyEuler(elbow.rotation));
-  controls.target.set(0, 1.0, 0); // isocentre (between the epicondyles)
+  { // on the side table as in the rice box (xrmode.js): lateral side up, humerus along the table (proximal = left), posterior away
+    const sh = new THREE.Vector3().fromArray(hdr.humeralAxis).normalize();
+    const la = new THREE.Vector3().fromArray(rig.flexionAxis.direction); la.addScaledVector(sh, -la.dot(sh)).normalize();
+    const Mm = new THREE.Matrix4().makeBasis(la, new THREE.Vector3().crossVectors(sh, la), sh).transpose();
+    const Mw = new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, -1), new THREE.Vector3(-1, 0, 0));
+    elbow.quaternion.setFromRotationMatrix(Mw.multiply(Mm));
+  }
+  elbow.position.set(0, 1.0, 0).sub(iso.clone().applyQuaternion(elbow.quaternion));
+  controls.target.set(0.03, 1.0, 0); // isocentre (between the epicondyles)
+  elbow.updateMatrixWorld(true);
+  const room = makeRoom(new THREE.Box3().setFromObject(meshes.skin, true), 0.2); // floor + side table (hidden in MR: real box)
+  scene.add(room);
+  const carmModel = new CArmModel(); // turns about the humerus with the view (AP / oblique / lateral)
+  scene.add(carmModel.root);
+  renderer.xr.addEventListener('sessionstart', () => { room.visible = false; });
+  renderer.xr.addEventListener('sessionend', () => { room.visible = true; });
 
   // ---------- C-arm ----------
   const drr = new DRR(renderer, vol, hdr);
   drr.sideLetter = rig.side === 'left' ? 'L' : 'R';
   const monitor = new Monitor(drr.canvases);
-  monitor.root.position.set(0.45, 1.25, -0.35);
+  monitor.root.position.set(-0.3, 1.45, -0.75);
   monitor.root.lookAt(camera.position.x, 1.25, camera.position.z);
   scene.add(monitor.root);
   $('live').appendChild(drr.canvases.live);
@@ -264,9 +278,14 @@ async function main() {
   if (location.search.includes('debug')) window.trainer = { logic, ctx, camera, mm, rig, state, sliderDir, mr }; // for automated tests
   $('loading').remove();
 
+  const clock = new THREE.Clock();
+  let shownA = angle(); // C-arm swings to the chosen view (120 deg/s)
   renderer.setAnimationLoop(() => {
     drr.tick();
     if (mr.active) mr.frame(); else controls.update();
+    const dt = Math.min(clock.getDelta(), 0.1);
+    shownA += THREE.MathUtils.clamp(angle() - shownA, -120 * dt, 120 * dt);
+    carmModel.follow(elbow, iso, viewGeom(shownA, iso, frame));
     renderer.render(scene, camera);
   });
 }

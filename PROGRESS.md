@@ -34,3 +34,13 @@ Bones: humerus_proximal.glb continues to a simple child proximal humerus (~195 m
 Test: page loads, no errors; 3 test wires: entry, bone at 32-34 mm, far-cortex exit. Elbow skin within 0.2 mm of before; lateral epicondyle depth 6.5 mm; cloth level 28.6 mm. Pictures: docs/preview_skin.png.
 In MR the arm reaches ~20 cm along the box and the forearm/hand ~20 cm across it (virtual only); the deltoid sits up to 2.4 mm above the cloth level 13-17 cm from the elbow.
 Note: after prep_mesh.py finish, run python3 tools/build_skin.py (re-extends the bones, rebuilds the skin). X-ray volume not rebuilt (its humerus was already extended past the C-arm field). Faint seam lines on the extended humerus in Ghost.
+
+## Small change (side table + moving C-arm)
+Owner asked: elbow should lie on a side table; the C-arm should move around it.
+Done: js/theatre.js. Desktop/phone: elbow now lies on a radiolucent side (arm) table, lateral side up, humerus along the table (proximal left), forearm/hand towards you: same pose as in the rice box. Floor added.
+C-arm machine (column, base, horizontal arm, C, tube, image intensifier) comes in from the end of the table, parallel to the humerus. The C turns about the humeral axis with AP / oblique / lateral (swings at 120°/s), so the arm is never moved. Tube and intensifier sit exactly at the simulated X-ray source and detector.
+AP: beam across the table (tube on your side, intensifier on the far side). Lateral: tube above, intensifier under the table.
+MR: table and floor hidden (real box); the C-arm follows the elbow in the box and stands on the real floor.
+Test: desktop + phone size, no errors; tap, drill, shoot AP + lateral work; C-arm follows a moved/turned elbow. Pictures: docs/theatre_ap_lat.png.
+Not checked on the headset: in MR the virtual tube/intensifier may pass through you or the box in AP (beam crosses the box). Owner to say if it should be hidden in MR.
+X-ray images unchanged (same DRR geometry).

@@ -3,7 +3,12 @@
 skin = old bone shell (prep_mesh step 8: 10 mm, 6 mm over the epicondyles and olecranon; thinned to 4 mm on the forearm)
      + child arm: round, ~52 mm across (as the X-ray soft tissue, but no waist just above the elbow)
      + child forearm: oval, widest below the elbow, tapering to the wrist, ulnar border subcutaneous (see main())
-     slits < 6 mm closed (soft elbow crease), outline smoothed 4 mm, cut flat ~10 mm past the bone ends.
+     + child hand at the wrist (owner request): relaxed, fingers in a soft cascade, thumb resting (see hand_sdf)
+     slits < 6 mm closed (soft elbow crease), outline smoothed 4 mm; arm cut flat ~10 mm past the bone end.
+Sizes for a ~6 year old: forearm 17-18 cm, hand (wrist crease - middle finger tip) ~13.5 cm, wrist ~13 cm round
+(Nemes et al. 2025, J Clin Med, doi:10.3390/jcm14217462), radius ~14.5 cm (Wu et al. 2022, Front Pediatr,
+doi:10.3389/fped.2022.737823). The scanned radius and ulna end mid-forearm: extend_bones() continues them straight
+to the wrist (same as the X-ray volume does), so ghost mode shows bones down to the wrist. The hand has no bones.
 The X-ray volume keeps its own soft tissue (older round forearm, arm waist): a few mm different, not visible on the images.
 130 deg flexion pose, <= 30k triangles -> public/models/elbow/skin.glb (mm, model frame of rig.json).
 Run after prep_mesh.py finish (which writes the old shell):  python3 tools/build_skin.py
@@ -17,6 +22,91 @@ PITCH = 1.0        # mm (voxels for the skin only; the X-ray volume keeps 0.5 mm
 END_MM = 10.0      # skin ends this far past the cut bone ends
 bv.PITCH = PITCH   # build_volume's Grid/cylinder read this
 
+S_WRIST = 150.0    # wrist crease, mm from the capitellum along the forearm (radial head s~10 + radius 145 mm)
+EXT_TO = {'radius': 150.0, 'ulna': 147.0}   # visible bones continued straight to these levels (mm, as S_WRIST)
+
+def forearm_axis(fore, C):
+    """centre point, unit axis and capitellum level of the forearm (as build_volume.py)"""
+    ax = {n: bv.shaft(fore[n].vertices, C, np.linalg.norm(fore[n].vertices - C, axis=1) > 35) for n in fore}
+    cf = (ax['ulna'][0] + ax['radius'][0]) / 2; uf = ax['ulna'][1] + ax['radius'][1]; uf /= np.linalg.norm(uf)
+    return cf, uf, (C - cf) @ uf
+
+def extend_bones(rig, C, Rf):
+    """radius.glb / ulna.glb: continue the cut shaft straight to the wrist (its own section 4 mm before the end).
+    Skipped if already long enough, so running this script again changes nothing."""
+    fore = {n: bv.load(n).apply_transform(Rf) for n in ('ulna', 'radius')}
+    cf, uf, tf = forearm_axis(fore, C)
+    for n, s_to in EXT_TO.items():
+        m = fore[n]; s_end = ((m.vertices - cf) @ uf - tf).max()
+        if s_end >= s_to - 1: continue
+        s_cut = s_end - 4.0; o = cf + uf * (tf + s_cut)
+        keep = m.slice_plane(o, -uf, cap=True)
+        p2, T = m.section(plane_origin=o, plane_normal=uf).to_2D(normal=uf)
+        poly = max(p2.polygons_full, key=lambda q: q.area)
+        h = s_to - s_cut + 1.0
+        prism = trimesh.creation.extrude_polygon(poly, h)
+        prism.apply_translation([0, 0, -1.0 if T[:3, 2] @ uf > 0 else 1.0 - h])   # 1 mm overlap, pointing distal
+        prism.apply_transform(T)
+        out = trimesh.boolean.union([keep, prism], engine='manifold')
+        out.apply_transform(np.linalg.inv(Rf)); out.export(os.path.join(bv.MODELS, n + '.glb'))
+        pm.log(f'extend_bones: {n} {s_end:.0f} -> {s_to:.0f} mm from the capitellum, {len(out.faces)} triangles, '
+               f'watertight {out.is_watertight}')
+
+def sd_round_cone(p, a, b, r1, r2):
+    """signed distance (mm) to a cone with rounded ends: sphere r1 at a, sphere r2 at b (Inigo Quilez)"""
+    ba = b - a; l2 = ba @ ba; rr = r1 - r2; a2 = l2 - rr * rr; il2 = 1.0 / l2
+    pa = p - a; y = pa @ ba; z = y - l2
+    xv = pa * l2 - y[:, None] * ba; x2 = (xv * xv).sum(1); y2 = y * y * l2; z2 = z * z * l2
+    k = np.sign(rr) * rr * rr * x2
+    return np.where(np.sign(z) * a2 * z2 > k, np.sqrt(x2 + z2) * il2 - r2,
+                    np.where(np.sign(y) * a2 * y2 < k, np.sqrt(x2 + y2) * il2 - r1,
+                             (np.sqrt(x2 * a2 * il2) + y * rr) * il2 - r1))
+
+def smin(a, b, k):
+    h = np.maximum(k - np.abs(a - b), 0) / k; return np.minimum(a, b) - h * h * k / 4
+
+def sd_ellipsoid(p, c, rad):
+    q = (p - c) / rad; k0 = np.linalg.norm(q, axis=1); k1 = np.linalg.norm(q / rad, axis=1)
+    return k0 * (k0 - 1) / np.maximum(k1, 1e-9)
+
+# fingers: MCP joint centre (u, r, d; finger bases sit volar to the palm's mid-plane, as the palmar pad), spread (deg, + = towards the thumb; fingers converge a little), flexion MCP/PIP/DIP (deg),
+# phalanx lengths P1/P2/P3 incl. pulp (mm), soft-tissue radius at MCP/PIP/DIP/tip (mm). Child ~6 y, hand ~135 mm.
+FINGERS = [((60, 20.5, -3), -7, (22, 30, 12), (29, 17, 17), (6.6, 6.0, 5.2, 4.6)),     # index
+           ((62, 6.5, -2.5), -1, (26, 38, 15), (32, 19, 18), (6.8, 6.2, 5.4, 4.8)),     # middle
+           ((59, -7, -3), 5, (30, 44, 17), (30, 18, 17), (6.4, 5.8, 5.0, 4.5)),        # ring
+           ((52, -19.5, -4.5), 11, (34, 50, 20), (24, 14, 15), (5.7, 5.1, 4.5, 4.1))]    # little
+
+def hand_sdf(P):
+    """relaxed child hand, local frame P = (u distal from the wrist crease, r towards the thumb, d dorsal), mm"""
+    u, r, d = P[:, 0], P[:, 1], P[:, 2]
+    # palm: rounded slab from the wrist (48 x 33 mm, as the end of the forearm) to the knuckles (57 x 20 mm);
+    # knuckle line slopes down to the little finger
+    w = 24 + 4.5 * bv.smooth(0, 45, u); t = 16.5 - 6.5 * bv.smooth(0, 50, u); dc = -1.5 - 1.5 * bv.smooth(20, 55, u)
+    umax = np.interp(r, [-20, -7, 6.5, 20.5], [50, 57, 60, 58]) - 3; u0 = -12.0; rho = 8.0
+    q = np.stack([np.abs(u - (umax + u0) / 2) - ((umax - u0) / 2 - rho), np.abs(r - 0.5) - (w - rho), np.abs(d - dc) - (t - rho)], 1)
+    palm = np.linalg.norm(np.maximum(q, 0), axis=1) + np.minimum(q.max(1), 0) - rho
+    palm = smin(palm, sd_ellipsoid(P, np.array([22, 14, -9.0]), np.array([19, 10, 8.0])), 6)    # thenar eminence
+    palm = smin(palm, sd_ellipsoid(P, np.array([27, -15, -8.0]), np.array([20, 7.5, 7.0])), 6)  # hypothenar eminence
+    out = palm
+    for (j0, spread, flex, L, R) in FINGERS:
+        sp = np.radians(spread); th = 0.0; a = np.array(j0, float); fing = None
+        for i in range(3):
+            th += np.radians(flex[i])
+            v = np.array([np.cos(th) * np.cos(sp), np.cos(th) * np.sin(sp), -np.sin(th)])   # flexion = towards the palm (-d)
+            b = a + v * (L[i] - (R[3] if i == 2 else 0))
+            seg = sd_round_cone(P, a, b, R[i], R[i + 1]); fing = seg if fing is None else smin(fing, seg, 1.5); a = b
+        out = smin(out, fing, 7)                                  # soft knuckles and finger webs
+    # thumb at rest beside the index finger: CMC at the radial-volar base, metacarpal 20 deg radial and 15 deg palmar
+    # abduction; MCP and IP flexed 15 deg across the palm; tip reaches the middle of the index proximal phalanx
+    a = np.array([12, 17, -6.0]); v = np.array([np.cos(np.radians(20)), np.sin(np.radians(20)), 0])
+    v = np.cos(np.radians(15)) * v + np.sin(np.radians(15)) * np.array([0, 0, -1.0])
+    fdir = np.array([0, -1.0, 0.3]); fdir -= v * (fdir @ v); fdir /= np.linalg.norm(fdir)
+    thumb = None
+    for L, r1, r2, fl in [(30, 9.0, 7.0, 0), (20, 7.0, 6.3, 15), (18 - 5.4, 6.3, 5.4, 15)]:
+        th = np.radians(fl); v = np.cos(th) * v + np.sin(th) * fdir; fdir -= v * (fdir @ v); fdir /= np.linalg.norm(fdir)
+        b = a + v * L; seg = sd_round_cone(P, a, b, r1, r2); thumb = seg if thumb is None else smin(thumb, seg, 1.5); a = b
+    return smin(out, thumb, 6)
+
 def bv_ball(r):
     k = int(np.ceil(r)); z, y, x = np.mgrid[-k:k + 1, -k:k + 1, -k:k + 1]; return x * x + y * y + z * z <= r * r
 
@@ -26,6 +116,7 @@ def main():
     rig = json.load(open(os.path.join(bv.MODELS, 'rig.json')))
     fa = rig['flexionAxis']; C = np.array(rig['capitellum']['centre'])
     Rf = trimesh.transformations.rotation_matrix(np.radians(rig['forearmRotationToSkinPoseDeg']), fa['direction'], fa['point'])
+    extend_bones(rig, C, Rf)
     M = {n: bv.load(n) for n in ['humerus_proximal', 'humerus_distal', 'ulna', 'radius']}   # forearm in the scanned pose
     olec = trimesh.transform_points([rig['skinThinPoints']['olecranonAt130']], np.linalg.inv(Rf))[0]
     shell, _ = pm.step8(M, None, Rf, olec=olec)                   # the old skin (bone shell), 130 deg pose
@@ -34,13 +125,19 @@ def main():
     # arm and forearm axes, exactly as build_volume.py
     hp = M['humerus_proximal'].vertices
     ch, uh = bv.shaft(hp, C, hp[:, 2] > 120)
-    ax = {n: bv.shaft(fore[n].vertices, C, np.linalg.norm(fore[n].vertices - C, axis=1) > 35) for n in fore}
-    cf = (ax['ulna'][0] + ax['radius'][0]) / 2; uf = ax['ulna'][1] + ax['radius'][1]; uf /= np.linalg.norm(uf)
-    tC, tf = (C - ch) @ uh, (C - cf) @ uf
+    cf, uf, tf = forearm_axis(fore, C)
+    tC = (C - ch) @ uh
     arm_end = ((hp - ch) @ uh).max() + END_MM
-    fa_end = max(((fore[n].vertices - cf) @ uf).max() for n in fore) + END_MM
+    ant = uh - (uh @ uf) * uf; ant /= np.linalg.norm(ant)          # towards the arm = radial side here (mid-prone)
+    lat = np.cross(ant, uf)                                         # anatomical lateral = dorsal side here
 
+    # hand frame at the wrist crease: u distal (wrist 10 deg extended), r towards the thumb (radial), d dorsal
+    ext = np.radians(10); hu = np.cos(ext) * uf + np.sin(ext) * lat; hd = -np.sin(ext) * uf + np.cos(ext) * lat; hr = ant
     allv = np.vstack([hp, M['humerus_distal'].vertices] + [fore[n].vertices for n in fore])
+    corners = np.array([[u_, r_, d_] for u_ in (-15, 145) for r_ in (-32, 55) for d_ in (-45, 25)], float)
+    def hand_world(Wc, L): return Wc + L[:, :1] * hu + L[:, 1:2] * hr + L[:, 2:] * hd
+    W_guess = cf + uf * (tf + S_WRIST)
+    allv = np.vstack([allv, hand_world(W_guess, corners)])
     g = bv.Grid(allv.min(0) - 34, allv.max(0) + 34)
     def to_grid(mesh):                                            # filled voxel mask of a closed mesh
         vx = mesh.voxelized(PITCH); F = ndimage.binary_fill_holes(vx.matrix)
@@ -66,8 +163,6 @@ def main():
     # ulna away from it. Oval section: breadth (radius-ulna) > depth (volar-dorsal), flatter towards the wrist.
     # Widest just below the elbow (muscle bellies), tapering to the wrist (child wrist ~12.5-13 cm round).
     # Posterior border of the ulna is subcutaneous: skin + fat ~4 mm there. Volar (flexor) side a little fuller.
-    ant = uh - (uh @ uf) * uf; ant /= np.linalg.norm(ant)          # towards the arm = radial side here
-    lat = np.cross(ant, uf)                                         # anatomical lateral = dorsal side here
     S = np.arange(0, 201.0)
     def profile(verts, fn, lo, hi):                                 # per-mm profile along the forearm, held outside [lo, hi]
         sv = (verts - cf) @ uf - tf; ss = np.arange(lo, hi + 1.0)
@@ -86,14 +181,22 @@ def main():
     d = P - cf; x, y = (d @ lat).reshape(shp), (d @ ant).reshape(shp)
     e = lambda v: np.interp(sf, S, v)
     soft &= ~(fside & (sf > 25) & (dbone > 10 - 6 * bv.smooth(25, 45, sf)))   # thin the 10 mm shell to 4 mm on the forearm
-    soft |= fside & (sf >= 22) & (sf <= fa_end - tf) & (((x - e(cx)) / e(B))**2 + ((y - e(cy)) / e(A))**2 <= 1)
+    soft |= fside & (sf >= 22) & (sf <= S_WRIST + 12) & (((x - e(cx)) / e(B))**2 + ((y - e(cy)) / e(A))**2 <= 1)
     del x, y, d, dbone
 
-    # flat ends: past the arm end (voxels nearer the arm axis) or the forearm end (nearer the forearm axis)
-    cut = np.where(ra < rfa, ta > arm_end, tfa > fa_end).reshape(shp)
-    soft &= ~cut
+    # flat end of the arm (voxels nearer the arm axis); the forearm runs into the hand
+    soft &= ~((ra < rfa) & (ta > arm_end)).reshape(shp)
+    del P, ta, ra, tfa, rfa
     soft = ndimage.binary_closing(soft, structure=bv_ball(3.0 / PITCH))   # fill slits < ~6 mm (elbow crease, dips)
     f = ndimage.gaussian_filter(soft.astype(np.float32), 4.0 / PITCH)                       # as build_volume (4 mm)
+    # hand: signed distance -> same field scale as the smoothed mask (0.42 at the surface, ~0.1 per mm), smooth union
+    W0 = cf + uf * (tf + S_WRIST) + lat * np.interp(S_WRIST, S, cx) + ant * np.interp(S_WRIST, S, cy)
+    lo, hi = g.sub(hand_world(W0, corners).min(0), hand_world(W0, corners).max(0))
+    Ph, shph = g.pts(lo, hi); q = Ph - W0
+    fh = (0.42 - 0.1 * hand_sdf(np.c_[q @ hu, q @ hr, q @ hd])).reshape(shph).astype(np.float32)
+    sub = f[lo[2]:hi[2], lo[1]:hi[1], lo[0]:hi[0]]
+    hh = np.maximum(0.8 - np.abs(sub - fh), 0) / 0.8
+    f[lo[2]:hi[2], lo[1]:hi[1], lo[0]:hi[0]] = np.maximum(sub, fh) + hh * hh * 0.8 / 4      # smooth max (~8 mm blend)
     f = np.pad(f, 1)
     verts, faces, _, _ = measure.marching_cubes(f.transpose(2, 1, 0), 0.42, spacing=(PITCH,) * 3)  # x,y,z order
     verts += g.o + 0.5 * PITCH - PITCH
@@ -104,7 +207,7 @@ def main():
     trimesh.repair.fix_normals(sk)
     out = os.path.join(bv.MODELS, 'skin.glb'); sk.export(out)
     pm.log(f'skin: {len(sk.faces)} triangles, watertight {sk.is_watertight}, parts {len(sk.split(only_watertight=False))}, '
-           f'{os.path.getsize(out) // 1024} KB; arm ends {arm_end - tC:.0f} mm, forearm {fa_end - tf:.0f} mm from the capitellum')
+           f'{os.path.getsize(out) // 1024} KB; arm ends {arm_end - tC:.0f} mm above the capitellum, wrist {S_WRIST:.0f} mm down the forearm')
     return sk, shell
 
 def preview(sk, shell):
@@ -115,7 +218,7 @@ def preview(sk, shell):
     for j, (v, t) in enumerate([((-1, 0, 0), 'LATERAL view'), ((0, 1, 0), 'ANTERIOR view')]):
         v = np.array(v, float); up = np.array([0, 0, 1.0]); r = np.cross(v, up)
         P = np.vstack([sk.vertices, shell.vertices]); b = ((P @ r).min() - 3, (P @ r).max() + 3, (P @ up).min() - 3, (P @ up).max() + 3)
-        for i, (m, n) in enumerate([(shell, 'OLD skin (10 mm bone shell)'), (sk, 'NEW skin (child arm + forearm)')]):
+        for i, (m, n) in enumerate([(shell, 'OLD skin (10 mm bone shell)'), (sk, 'NEW skin (child arm, forearm, hand)')]):
             A[i, j].imshow(splat([m], [(0.95, 0.78, 0.68)], v, up, px=0.25, npts=2000000, bounds=b))
             A[i, j].set_title(f'{n}, {t}', fontsize=15); A[i, j].axis('off')
     plt.tight_layout(); p = os.path.join(bv.ROOT, 'docs', 'preview_skin.png'); plt.savefig(p, dpi=50); pm.log('saved', p)

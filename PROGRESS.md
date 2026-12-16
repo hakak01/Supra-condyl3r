@@ -27,8 +27,10 @@ Pass = wire withdrawn after entering bone. Columns = medial/lateral third at the
 ## Small change (skin modes)
 Done: "Show skin" tick box -> Skin menu: Ghost (see-through) / Full (normal opaque skin, bones and wire inside hidden) / Off. On Quest: left grip cycles the three; panel slider sets ghost see-through %. Tested on desktop (no errors).
 
-## Small change (skin looks like a real arm)
-Owner: the skin looked like a thin shell on the bones, then like plain tubes; compare with a normal child's forearm.
-Done: tools/build_skin.py -> skin.glb (Ghost and Full both use it). Arm: round ~170 mm around (child mid-arm ~16-17 cm), no waist above the elbow. Forearm (mid-prone): oval, widest below the elbow (~155 mm round), tapering (~145 mm at the cut; wrist would be ~130), ulnar border 4-5 mm under skin, fuller flexor and mobile-wad sides. Elbow crease closed to a soft fold. Lateral epicondyle depth 7.6 mm; cloth level unchanged.
-Test: page loads, no errors; 3 test wires: entry, bone hit and far-cortex exit as before. Picture: docs/preview_skin.png.
-Note: run python3 tools/build_skin.py after prep_mesh.py finish. X-ray volume not rebuilt (its soft tissue differs by a few mm at the forearm; not visible).
+## Small change (skin looks like a real arm, forearm and hand)
+Owner asked: real-looking child arm and forearm, then forearm to the wrist plus a hand.
+Done: tools/build_skin.py -> skin.glb (Ghost and Full). Arm round ~170 mm (child mid-arm 16-17 cm). Forearm (mid-prone) oval, widest below the elbow, tapering to the wrist (130 mm round, 150 mm from the capitellum), ulnar border 4-5 mm deep. Relaxed hand (~135 mm, ~6 y): fingers in a soft cascade, thumb beside the index, palm facing medial. Sizes: Nemes 2025 (J Clin Med), Wu 2022 (Front Pediatr), Ozturk 2009/2017.
+radius.glb / ulna.glb now continue straight to the wrist (as the X-ray volume does); the hand has no bones.
+Test: page loads, no errors; 3 test wires: entry, bone hit and far-cortex exit as before. Lateral epicondyle depth 6.7 mm; cloth level 28.8 mm (was 29.6). Pictures: docs/preview_skin.png.
+In MR the forearm and hand reach ~20 cm across the box from the elbow: may stick out of a small box (virtual only).
+Note: after prep_mesh.py finish, run python3 tools/build_skin.py (re-extends the bones, rebuilds the skin). X-ray volume not rebuilt.

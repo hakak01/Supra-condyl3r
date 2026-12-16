@@ -1,9 +1,10 @@
 """Skin that looks like a child's arm and forearm (owner request: the 10 mm bone shell did not look like an arm).
 
-skin = old bone shell (prep_mesh step 8: 10 mm, 6 mm over the epicondyles and olecranon)
-     + the child-size arm and forearm cylinders that build_volume.py already uses for the X-ray soft tissue
-       (arm ~52 mm, proximal forearm ~50 mm across), outline smoothed 4 mm (same as the X-ray),
-       cut flat ~10 mm past the bone ends. So the skin you see = the soft-tissue outline on the simulated C-arm.
+skin = old bone shell (prep_mesh step 8: 10 mm, 6 mm over the epicondyles and olecranon; thinned to 4 mm on the forearm)
+     + child arm: round, ~52 mm across (as the X-ray soft tissue, but no waist just above the elbow)
+     + child forearm: oval, widest below the elbow, tapering to the wrist, ulnar border subcutaneous (see main())
+     slits < 6 mm closed (soft elbow crease), outline smoothed 4 mm, cut flat ~10 mm past the bone ends.
+The X-ray volume keeps its own soft tissue (older round forearm, arm waist): a few mm different, not visible on the images.
 130 deg flexion pose, <= 30k triangles -> public/models/elbow/skin.glb (mm, model frame of rig.json).
 Run after prep_mesh.py finish (which writes the old shell):  python3 tools/build_skin.py
 """
@@ -15,6 +16,9 @@ import prep_mesh as pm, build_volume as bv
 PITCH = 1.0        # mm (voxels for the skin only; the X-ray volume keeps 0.5 mm)
 END_MM = 10.0      # skin ends this far past the cut bone ends
 bv.PITCH = PITCH   # build_volume's Grid/cylinder read this
+
+def bv_ball(r):
+    k = int(np.ceil(r)); z, y, x = np.mgrid[-k:k + 1, -k:k + 1, -k:k + 1]; return x * x + y * y + z * z <= r * r
 
 def main():
     import pymeshlab
@@ -38,19 +42,57 @@ def main():
 
     allv = np.vstack([hp, M['humerus_distal'].vertices] + [fore[n].vertices for n in fore])
     g = bv.Grid(allv.min(0) - 34, allv.max(0) + 34)
-    vx = shell.voxelized(PITCH); F = ndimage.binary_fill_holes(vx.matrix)
-    idx = np.argwhere(F) + np.round((vx.transform[:3, 3] - g.o) / PITCH - 0.5).astype(int)   # x,y,z voxel index
-    ok = np.all((idx >= 0) & (idx < g.n), axis=1); idx = idx[ok]
-    soft = np.zeros(g.n[::-1], bool); soft[idx[:, 2], idx[:, 1], idx[:, 0]] = True
-    soft |= bv.cylinder(g, ch, uh, tC + 18, arm_end, lambda t: 17 + 9 * bv.smooth(tC + 18, tC + 50, t))
-    soft |= bv.cylinder(g, cf, uf, tf + 22, fa_end,
-                        lambda t: 16 + 9 * bv.smooth(tf + 22, tf + 50, t) - 4 * bv.smooth(tf + 90, tf + 160, t))
-    # flat ends: past the arm end (voxels nearer the arm axis) or the forearm end (nearer the forearm axis)
+    def to_grid(mesh):                                            # filled voxel mask of a closed mesh
+        vx = mesh.voxelized(PITCH); F = ndimage.binary_fill_holes(vx.matrix)
+        idx = np.argwhere(F) + np.round((vx.transform[:3, 3] - g.o) / PITCH - 0.5).astype(int)   # x,y,z voxel index
+        idx = idx[np.all((idx >= 0) & (idx < g.n), axis=1)]
+        m = np.zeros(g.n[::-1], bool); m[idx[:, 2], idx[:, 1], idx[:, 0]] = True; return m
+    soft = to_grid(shell)
+    bones = np.zeros_like(soft)
+    for b in [M['humerus_proximal'], M['humerus_distal'], fore['ulna'], fore['radius']]: bones |= to_grid(b)
+    dbone = ndimage.distance_transform_edt(~bones) * PITCH          # mm to the nearest bone
+
     P, shp = g.pts([0, 0, 0], g.n)
     def rad(c, u): d = P - c; t = d @ u; return t, np.linalg.norm(d - t[:, None] * u, axis=1)
     ta, ra = rad(ch, uh); tfa, rfa = rad(cf, uf)
+    fside = (rfa < ra).reshape(shp)                                 # voxel nearer the forearm axis than the arm axis
+    sf = (tfa - tf).reshape(shp)                                    # mm from the capitellum along the forearm
+
+    # arm: round, ~52 mm across (child mid-upper-arm circumference ~16-17 cm). Unlike the X-ray volume it keeps
+    # most of its size down to the epicondyles (no 3-5 mm waist above the elbow: that showed as a ridge)
+    soft |= bv.cylinder(g, ch, uh, tC + 10, arm_end, lambda t: 21.5 + 5 * bv.smooth(tC + 10, tC + 50, t))
+
+    # forearm (owner: compare with a normal child's forearm). Forearm is in mid-prone: radius towards the arm,
+    # ulna away from it. Oval section: breadth (radius-ulna) > depth (volar-dorsal), flatter towards the wrist.
+    # Widest just below the elbow (muscle bellies), tapering to the wrist (child wrist ~12.5-13 cm round).
+    # Posterior border of the ulna is subcutaneous: skin + fat ~4 mm there. Volar (flexor) side a little fuller.
+    ant = uh - (uh @ uf) * uf; ant /= np.linalg.norm(ant)          # towards the arm = radial side here
+    lat = np.cross(ant, uf)                                         # anatomical lateral = dorsal side here
+    S = np.arange(0, 201.0)
+    def profile(verts, fn, lo, hi):                                 # per-mm profile along the forearm, held outside [lo, hi]
+        sv = (verts - cf) @ uf - tf; ss = np.arange(lo, hi + 1.0)
+        val = np.array([fn(verts[np.abs(sv - s) < 1.5] - cf) for s in ss])
+        return np.interp(S, ss, np.convolve(np.pad(val, 2, mode='edge'), np.ones(5) / 5, 'valid'))
+    ul, bv2 = fore['ulna'].vertices, np.vstack([fore['ulna'].vertices, fore['radius'].vertices])
+    ulna_edge = profile(ul, lambda d: (d @ ant).min(), 20, 72)      # subcutaneous border of the ulna
+    mid_x = profile(bv2, lambda d: ((d @ lat).min() + (d @ lat).max()) / 2, 20, 92)
+    ramp = 0.64 + 0.36 * bv.smooth(22, 50, S)                       # grows out of the elbow (as before)
+    circ = 152 * ramp - 22 * bv.smooth(60, 150, S)                  # mm round: 152 max -> ~130 at the wrist
+    ratio = 1.08 + 0.32 * bv.smooth(45, 150, S)                     # breadth / depth
+    per1 = np.pi * (3 * (1 + 1 / ratio) - np.sqrt((3 + 1 / ratio) * (1 + 3 / ratio)))   # ellipse perimeter, a = 1
+    A = circ / per1; B = A / ratio                                  # half breadth (radius-ulna), half depth
+    cy = ulna_edge - 4.0 + A                                        # ulnar border 4 mm under the skin
+    cx = mid_x - 2.0                                                # flexor side fuller
+    d = P - cf; x, y = (d @ lat).reshape(shp), (d @ ant).reshape(shp)
+    e = lambda v: np.interp(sf, S, v)
+    soft &= ~(fside & (sf > 25) & (dbone > 10 - 6 * bv.smooth(25, 45, sf)))   # thin the 10 mm shell to 4 mm on the forearm
+    soft |= fside & (sf >= 22) & (sf <= fa_end - tf) & (((x - e(cx)) / e(B))**2 + ((y - e(cy)) / e(A))**2 <= 1)
+    del x, y, d, dbone
+
+    # flat ends: past the arm end (voxels nearer the arm axis) or the forearm end (nearer the forearm axis)
     cut = np.where(ra < rfa, ta > arm_end, tfa > fa_end).reshape(shp)
     soft &= ~cut
+    soft = ndimage.binary_closing(soft, structure=bv_ball(3.0 / PITCH))   # fill slits < ~6 mm (elbow crease, dips)
     f = ndimage.gaussian_filter(soft.astype(np.float32), 4.0 / PITCH)                       # as build_volume (4 mm)
     f = np.pad(f, 1)
     verts, faces, _, _ = measure.marching_cubes(f.transpose(2, 1, 0), 0.42, spacing=(PITCH,) * 3)  # x,y,z order

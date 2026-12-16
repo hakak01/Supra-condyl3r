@@ -28,9 +28,9 @@ Pass = wire withdrawn after entering bone. Columns = medial/lateral third at the
 Done: "Show skin" tick box -> Skin menu: Ghost (see-through) / Full (normal opaque skin, bones and wire inside hidden) / Off. On Quest: left grip cycles the three; panel slider sets ghost see-through %. Tested on desktop (no errors).
 
 ## Small change (skin looks like a real arm, forearm and hand)
-Owner asked: real-looking child arm and forearm, then forearm to the wrist plus a hand.
-Done: tools/build_skin.py -> skin.glb (Ghost and Full). Arm round ~170 mm (child mid-arm 16-17 cm). Forearm (mid-prone) oval, widest below the elbow, tapering to the wrist (130 mm round, 150 mm from the capitellum), ulnar border 4-5 mm deep. Relaxed hand (~135 mm, ~6 y): fingers in a soft cascade, thumb beside the index, palm facing medial. Sizes: Nemes 2025 (J Clin Med), Wu 2022 (Front Pediatr), Ozturk 2009/2017.
-radius.glb / ulna.glb now continue straight to the wrist (as the X-ray volume does); the hand has no bones.
-Test: page loads, no errors; 3 test wires: entry, bone hit and far-cortex exit as before. Lateral epicondyle depth 6.7 mm; cloth level 28.8 mm (was 29.6). Pictures: docs/preview_skin.png.
-In MR the forearm and hand reach ~20 cm across the box from the elbow: may stick out of a small box (virtual only).
-Note: after prep_mesh.py finish, run python3 tools/build_skin.py (re-extends the bones, rebuilds the skin). X-ray volume not rebuilt.
+Owner asked: real-looking child arm and forearm, forearm to the wrist plus a hand, then a normal-length arm.
+Done: tools/build_skin.py -> skin.glb (Ghost and Full). Arm to the shoulder (top 201 mm above the capitellum): mid-arm ~170 mm round, fuller upper third (deltoid, ~185 mm), rounded cap (no trunk). Forearm oval, tapering to the wrist (130 mm round, 150 mm from the capitellum), ulnar border 4-5 mm deep. Relaxed hand (~135 mm, ~6 y). Sizes: Pritchett 1988 (JBJS Am), Nemes 2025, Wu 2022, Ozturk 2009/2017.
+Bones: humerus_proximal.glb continues to a simple child proximal humerus (~195 mm long; head, tuberosities); radius/ulna straight to the wrist (outline smoothed: no stripes). Below the old cut ends the bones are unchanged. Hand has no bones.
+Test: page loads, no errors; 3 test wires: entry, bone at 32-34 mm, far-cortex exit. Elbow skin within 0.2 mm of before; lateral epicondyle depth 6.5 mm; cloth level 28.6 mm. Pictures: docs/preview_skin.png.
+In MR the arm reaches ~20 cm along the box and the forearm/hand ~20 cm across it (virtual only); the deltoid sits up to 2.4 mm above the cloth level 13-17 cm from the elbow.
+Note: after prep_mesh.py finish, run python3 tools/build_skin.py (re-extends the bones, rebuilds the skin). X-ray volume not rebuilt (its humerus was already extended past the C-arm field). Faint seam lines on the extended humerus in Ghost.

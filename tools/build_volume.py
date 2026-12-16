@@ -40,6 +40,10 @@ def shaft(v, C, sel):
     s = v[sel]; c = s.mean(0); u = np.linalg.svd(s - c)[2][0]
     return c, (u if (c - C) @ u > 0 else -u)
 
+def humerus_axis(hp, C):
+    """humeral shaft axis from the scanned shaft only (z 120-155.5 mm: below where build_skin.py continues the bone)"""
+    return shaft(hp, C, (hp[:, 2] > 120) & (hp[:, 2] < 155.5))
+
 class Grid:
     def __init__(s, lo, hi):
         s.o = np.array(lo, float); s.n = np.ceil((np.array(hi) - s.o) / PITCH).astype(int)
@@ -136,7 +140,7 @@ def main():
 
     # shaft axes and cut ends
     hp = M['humerus_proximal'].vertices
-    ch, uh = shaft(hp, C, hp[:, 2] > 120)
+    ch, uh = humerus_axis(hp, C)
     ax = {}
     for n in ('ulna', 'radius'):
         v = M[n].vertices; ax[n] = shaft(v, C, np.linalg.norm(v - C, axis=1) > 35)

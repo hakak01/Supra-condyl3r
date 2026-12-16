@@ -11,7 +11,7 @@ import os, sys, json
 import numpy as np, trimesh
 from scipy import ndimage
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from build_volume import (PITCH, V, HU, SHAFT_BLEND, MODELS, ROOT, Grid, inside, cylinder, bone_density, fossae,
+from build_volume import (humerus_axis, PITCH, V, HU, SHAFT_BLEND, MODELS, ROOT, Grid, inside, cylinder, bone_density, fossae,
                           shaft, smooth, load, log)
 
 SIZE = 512
@@ -27,7 +27,7 @@ def main():
     tp = rig['skinThinPoints']; med, lat_e = np.array(tp['medialEpicondyle']), np.array(tp['lateralEpicondyle'])
     M = {n: load(n) for n in ['humerus_proximal', 'humerus_distal', 'ulna', 'radius']}
     hp = M['humerus_proximal'].vertices
-    ch, uh = shaft(hp, C, hp[:, 2] > 120)
+    ch, uh = humerus_axis(hp, C)
 
     # straighten the elbow about the trainer's flexion axis (sign chosen so the forearm ends up in line)
     ul = M['ulna'].vertices; _, uf0 = shaft(ul, C, np.linalg.norm(ul - C, axis=1) > 35)

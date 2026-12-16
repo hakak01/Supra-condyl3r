@@ -4,11 +4,13 @@ skin = old bone shell (prep_mesh step 8: 10 mm, 6 mm over the epicondyles and ol
      + child arm: round, ~52 mm across (as the X-ray soft tissue, but no waist just above the elbow)
      + child forearm: oval, widest below the elbow, tapering to the wrist, ulnar border subcutaneous (see main())
      + child hand at the wrist (owner request): relaxed, fingers in a soft cascade, thumb resting (see hand_sdf)
-     slits < 6 mm closed (soft elbow crease), outline smoothed 4 mm; arm cut flat ~10 mm past the bone end.
+     + arm to the shoulder (owner request): fuller in the upper third, rounded cap over the humeral head (no trunk)
+     slits < 6 mm closed (soft elbow crease), outline smoothed 4 mm.
 Sizes for a ~6 year old: forearm 17-18 cm, hand (wrist crease - middle finger tip) ~13.5 cm, wrist ~13 cm round
 (Nemes et al. 2025, J Clin Med, doi:10.3390/jcm14217462), radius ~14.5 cm (Wu et al. 2022, Front Pediatr,
 doi:10.3389/fped.2022.737823). The scanned radius and ulna end mid-forearm: extend_bones() continues them straight
 to the wrist (same as the X-ray volume does), so ghost mode shows bones down to the wrist. The hand has no bones.
+extend_humerus() continues the humerus to a simple child proximal humerus (length ~195 mm: Pritchett 1988).
 The X-ray volume keeps its own soft tissue (older round forearm, arm waist): a few mm different, not visible on the images.
 130 deg flexion pose, <= 30k triangles -> public/models/elbow/skin.glb (mm, model frame of rig.json).
 Run after prep_mesh.py finish (which writes the old shell):  python3 tools/build_skin.py
@@ -19,11 +21,25 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import prep_mesh as pm, build_volume as bv
 
 PITCH = 1.0        # mm (voxels for the skin only; the X-ray volume keeps 0.5 mm)
-END_MM = 10.0      # skin ends this far past the cut bone ends
 bv.PITCH = PITCH   # build_volume's Grid/cylinder read this
 
 S_WRIST = 150.0    # wrist crease, mm from the capitellum along the forearm (radial head s~10 + radius 145 mm)
 EXT_TO = {'radius': 150.0, 'ulna': 147.0}   # visible bones continued straight to these levels (mm, as S_WRIST)
+# humerus (owner: arm not normal length): ~195 mm long at ~6 years (18% of standing height at 7, Pritchett 1988,
+# J Bone Joint Surg Am 70:520; radius 145 mm / 0.75). Levels = mm above the capitellum centre along the shaft.
+HEAD_TOP = 195.0 - 8.4      # trochlea bottom is 8.4 mm below the capitellum centre
+SHAFT_TO = 122.0            # scanned shaft section continued straight to here, then metaphysis, head, tuberosities
+SKIN_TOP = HEAD_TOP + 14.0  # acromion, deltoid and skin over the head
+
+def smooth_section(poly, step=0.5, win=2.5):
+    """outline of a cut bone, resampled every 0.5 mm and averaged over 2.5 mm (a jagged outline made the straight
+    extension look striped)"""
+    from shapely.geometry import Polygon
+    r = np.array(poly.exterior.coords); seg = np.r_[0, np.cumsum(np.linalg.norm(np.diff(r, axis=0), axis=1))]
+    sp = np.arange(0, seg[-1], step); q = np.c_[np.interp(sp, seg, r[:, 0]), np.interp(sp, seg, r[:, 1])]
+    k = int(win / step) | 1; h = k // 2
+    q = np.stack([np.convolve(np.r_[c[-h:], c, c[:h]], np.ones(k) / k, 'valid') for c in q.T], 1)
+    return Polygon(q)
 
 def forearm_axis(fore, C):
     """centre point, unit axis and capitellum level of the forearm (as build_volume.py)"""
@@ -42,7 +58,7 @@ def extend_bones(rig, C, Rf):
         s_cut = s_end - 4.0; o = cf + uf * (tf + s_cut)
         keep = m.slice_plane(o, -uf, cap=True)
         p2, T = m.section(plane_origin=o, plane_normal=uf).to_2D(normal=uf)
-        poly = max(p2.polygons_full, key=lambda q: q.area)
+        poly = smooth_section(max(p2.polygons_full, key=lambda q: q.area))
         h = s_to - s_cut + 1.0
         prism = trimesh.creation.extrude_polygon(poly, h)
         prism.apply_translation([0, 0, -1.0 if T[:3, 2] @ uf > 0 else 1.0 - h])   # 1 mm overlap, pointing distal
@@ -51,6 +67,62 @@ def extend_bones(rig, C, Rf):
         out.apply_transform(np.linalg.inv(Rf)); out.export(os.path.join(bv.MODELS, n + '.glb'))
         pm.log(f'extend_bones: {n} {s_end:.0f} -> {s_to:.0f} mm from the capitellum, {len(out.faces)} triangles, '
                f'watertight {out.is_watertight}')
+
+def clip_below(m, o, u):
+    """the part of a closed mesh below the plane (point o, normal u), closed (slice_plane left a hole here)"""
+    e = np.cross(u, [1.0, 0, 0] if abs(u[0]) < 0.9 else [0, 1.0, 0]); e /= np.linalg.norm(e)
+    box = trimesh.creation.box([400, 400, 400]); Tb = np.eye(4); Tb[:3, :3] = np.c_[e, np.cross(u, e), u]
+    Tb[:3, 3] = o - u * 200; box.apply_transform(Tb)
+    return trimesh.boolean.intersection([m, box], engine='manifold')
+
+def extend_humerus(C):
+    """humerus_proximal.glb: continue the cut shaft straight to SHAFT_TO, then a simple child proximal humerus
+    (metaphysis widening to ~26 mm, head r 14 mm facing medial and a little back, greater and lesser tuberosity).
+    Skipped if already long, so running this script again changes nothing. Fracture region untouched."""
+    import pymeshlab
+    from skimage import measure
+    from matplotlib.path import Path
+    m = bv.load('humerus_proximal'); v = m.vertices
+    ch, uh = bv.humerus_axis(v, C); tC = (C - ch) @ uh
+    h_end = ((v - ch) @ uh - tC).max()
+    if h_end > 150: return
+    lat = np.array([1.0, 0, 0]); lat -= uh * (lat @ uh); lat /= np.linalg.norm(lat); post = np.cross(uh, lat)
+    h_cut = h_end - 4.0; o = ch + uh * (tC + h_cut)
+    keep = clip_below(m, o, uh)
+    p2, T = m.section(plane_origin=o, plane_normal=uh).to_2D(normal=uh)
+    poly = smooth_section(max(p2.polygons_full, key=lambda q: q.area))
+    hgt = SHAFT_TO - h_cut + 1.0
+    prism = trimesh.creation.extrude_polygon(poly, hgt)
+    prism.apply_translation([0, 0, -1.0 if T[:3, 2] @ uh > 0 else 1.0 - hgt]); prism.apply_transform(T)
+    # 2-D signed distance to the shaft section (x lateral, y posterior), 0.2 mm
+    ring = trimesh.transform_points(np.c_[np.array(poly.exterior.coords), np.zeros(len(poly.exterior.coords))], T) - o
+    g2 = np.arange(-30, 30.01, 0.2); X2, Y2 = np.meshgrid(g2, g2, indexing='ij')
+    ins = Path(np.c_[ring @ lat, ring @ post]).contains_points(np.c_[X2.ravel(), Y2.ravel()]).reshape(X2.shape)
+    sd2 = (ndimage.distance_transform_edt(~ins) - ndimage.distance_transform_edt(ins)) * 0.2
+    # 3-D field on a 0.5 mm grid: x, y, h
+    gx = np.arange(-27, 27.01, 0.5); gh = np.arange(SHAFT_TO - 8, HEAD_TOP + 6, 0.5)
+    X, Y, H = np.meshgrid(gx, gx, gh, indexing='ij')
+    shaft = np.maximum(ndimage.map_coordinates(sd2, [(X + 30) / 0.2, (Y + 30) / 0.2], order=1, mode='nearest')
+                       + 0.3 - 0.6 * np.clip((H - SHAFT_TO + 6) / 6, 0, 1), H - 135)
+    # (0.3 mm inside the straight part where this starts, 0.3 mm outside where that ends: they cross, no ledge)
+    k = bv.smooth(128, 166, H)
+    meta = np.maximum(np.hypot(X + 1.5 * k, Y - 1.0 * k) - (5.5 + 7.5 * bv.smooth(118, 168, H)), H - 168)
+    Q = np.stack([X, Y, H], -1).reshape(-1, 3)
+    head = (np.linalg.norm(Q - [-5.0, 2.5, HEAD_TOP - 14], axis=1) - 14.0).reshape(X.shape)   # faces medial, a little back
+    gt = sd_ellipsoid(Q, np.array([8.5, -0.5, HEAD_TOP - 16.5]), np.array([6.0, 8.5, 9.0])).reshape(X.shape)  # greater tub.
+    lt = sd_ellipsoid(Q, np.array([2.0, -9.5, HEAD_TOP - 23.5]), np.array([5.0, 4.5, 6.5])).reshape(X.shape)  # lesser (ant.)
+    f = smin(smin(smin(smin(shaft, meta, 4.0), head, 5.0), gt, 4.0), lt, 3.0)
+    vv, ff, _, _ = measure.marching_cubes(f, 0.0, spacing=(0.5,) * 3)
+    vv = vv + [gx[0], gx[0], gh[0]]
+    vv = ch + uh * (tC + vv[:, 2:]) + lat * vv[:, :1] + post * vv[:, 1:2]
+    ms = pymeshlab.MeshSet(); ms.add_mesh(pymeshlab.Mesh(vv, ff))
+    ms.meshing_decimation_quadric_edge_collapse(targetfacenum=2900, preservetopology=True, qualitythr=0.5)
+    top = trimesh.Trimesh(ms.current_mesh().vertex_matrix(), ms.current_mesh().face_matrix()); trimesh.repair.fix_normals(top)
+    top = top.slice_plane(ch + uh * (tC + SHAFT_TO - 6), uh, cap=True)
+    out = trimesh.boolean.union([keep, prism, top], engine='manifold')
+    out.export(os.path.join(bv.MODELS, 'humerus_proximal.glb'))
+    pm.log(f'extend_humerus: {h_end:.0f} -> {((out.vertices - ch) @ uh - tC).max():.0f} mm above the capitellum, '
+           f'{len(out.faces)} triangles, watertight {out.is_watertight}')
 
 def sd_round_cone(p, a, b, r1, r2):
     """signed distance (mm) to a cone with rounded ends: sphere r1 at a, sphere r2 at b (Inigo Quilez)"""
@@ -117,17 +189,19 @@ def main():
     fa = rig['flexionAxis']; C = np.array(rig['capitellum']['centre'])
     Rf = trimesh.transformations.rotation_matrix(np.radians(rig['forearmRotationToSkinPoseDeg']), fa['direction'], fa['point'])
     extend_bones(rig, C, Rf)
+    extend_humerus(C)
     M = {n: bv.load(n) for n in ['humerus_proximal', 'humerus_distal', 'ulna', 'radius']}   # forearm in the scanned pose
     olec = trimesh.transform_points([rig['skinThinPoints']['olecranonAt130']], np.linalg.inv(Rf))[0]
-    shell, _ = pm.step8(M, None, Rf, olec=olec)                   # the old skin (bone shell), 130 deg pose
+    ch, uh = bv.humerus_axis(M['humerus_proximal'].vertices, C); tC = (C - ch) @ uh
+    Ms = dict(M, humerus_proximal=clip_below(M['humerus_proximal'], ch + uh * (tC + 83.2), uh))   # scanned length:
+    shell, _ = pm.step8(Ms, None, Rf, olec=olec)                  # the old skin (bone shell), 130 deg pose, as before
     fore = {n: M[n].copy().apply_transform(Rf) for n in ('ulna', 'radius')}
 
     # arm and forearm axes, exactly as build_volume.py
     hp = M['humerus_proximal'].vertices
-    ch, uh = bv.shaft(hp, C, hp[:, 2] > 120)
     cf, uf, tf = forearm_axis(fore, C)
     tC = (C - ch) @ uh
-    arm_end = ((hp - ch) @ uh).max() + END_MM
+    arm_end = tC + SKIN_TOP + 1.0
     ant = uh - (uh @ uf) * uf; ant /= np.linalg.norm(ant)          # towards the arm = radial side here (mid-prone)
     lat = np.cross(ant, uf)                                         # anatomical lateral = dorsal side here
 
@@ -138,7 +212,7 @@ def main():
     def hand_world(Wc, L): return Wc + L[:, :1] * hu + L[:, 1:2] * hr + L[:, 2:] * hd
     W_guess = cf + uf * (tf + S_WRIST)
     allv = np.vstack([allv, hand_world(W_guess, corners)])
-    g = bv.Grid(allv.min(0) - 34, allv.max(0) + 34)
+    g = bv.Grid(allv.min(0) - 34, allv.max(0) + 34); pm.log(f"skin grid {g.n}")
     def to_grid(mesh):                                            # filled voxel mask of a closed mesh
         vx = mesh.voxelized(PITCH); F = ndimage.binary_fill_holes(vx.matrix)
         idx = np.argwhere(F) + np.round((vx.transform[:3, 3] - g.o) / PITCH - 0.5).astype(int)   # x,y,z voxel index
@@ -155,9 +229,21 @@ def main():
     fside = (rfa < ra).reshape(shp)                                 # voxel nearer the forearm axis than the arm axis
     sf = (tfa - tf).reshape(shp)                                    # mm from the capitellum along the forearm
 
-    # arm: round, ~52 mm across (child mid-upper-arm circumference ~16-17 cm). Unlike the X-ray volume it keeps
-    # most of its size down to the epicondyles (no 3-5 mm waist above the elbow: that showed as a ridge)
-    soft |= bv.cylinder(g, ch, uh, tC + 10, arm_end, lambda t: 21.5 + 5 * bv.smooth(tC + 10, tC + 50, t))
+    # arm (owner: arm not normal length -> runs to the shoulder). Near the elbow as before: round, keeps its size
+    # down to the epicondyles (no waist above the elbow: that showed as a ridge). Mid-arm: oval, a little deeper
+    # front-to-back (biceps, triceps), ~167 mm round (MUAC ~16-17 cm at 6 y). Upper third fuller and bulging
+    # laterally (deltoid, ~59 mm front-to-back, ~182 mm round). Rounded over the humeral head (no trunk).
+    lat_h = np.array([1.0, 0, 0]) - uh * uh[0]; lat_h /= np.linalg.norm(lat_h); post_h = np.cross(uh, lat_h)
+    hh = ta - tC; xh = (P - ch) @ lat_h; yh = (P - ch) @ post_h
+    H_CAP = SKIN_TOP - 30.0                                         # the cap is half an ellipsoid, 30 mm high
+    def arm_sec(h):                                                 # centre (x lateral, y posterior), half widths
+        D = bv.smooth(95, 160, h); Bc = bv.smooth(45, 70, h) * (1 - bv.smooth(100, 125, h)); s_ = bv.smooth(50, 70, h)
+        R0 = 21.5 + 5 * bv.smooth(10, 50, h)
+        return 2.0 * D, -0.8 * Bc, R0 - 0.8 * s_ + 2.5 * D, R0 + 0.2 * s_ + 0.8 * Bc + 3.0 * D
+    ox, oy, ax_, ay_ = arm_sec(np.minimum(hh, H_CAP))
+    zc = np.maximum(hh - H_CAP, 0) / 30.0
+    soft |= ((hh >= 10) & (((xh - ox) / ax_)**2 + ((yh - oy) / ay_)**2 + zc**2 <= 1)).reshape(shp)
+    del hh, xh, yh, ox, oy, ax_, ay_, zc
 
     # forearm (owner: compare with a normal child's forearm). Forearm is in mid-prone: radius towards the arm,
     # ulna away from it. Oval section: breadth (radius-ulna) > depth (volar-dorsal), flatter towards the wrist.
@@ -200,14 +286,22 @@ def main():
     f = np.pad(f, 1)
     verts, faces, _, _ = measure.marching_cubes(f.transpose(2, 1, 0), 0.42, spacing=(PITCH,) * 3)  # x,y,z order
     verts += g.o + 0.5 * PITCH - PITCH
-    ms = pymeshlab.MeshSet(); ms.add_mesh(pymeshlab.Mesh(verts, faces))
+    dv = verts - ch; tv = dv @ uh; arm = (tv - tC > 70) & (np.linalg.norm(dv - tv[:, None] * uh, axis=1) < 45)
+    ms = pymeshlab.MeshSet(); ms.add_mesh(pymeshlab.Mesh(verts, faces, v_scalar_array=arm.astype(float)))
     ms.apply_coord_taubin_smoothing(stepsmoothnum=10)
+    # the long smooth upper arm gets a small fixed share of the triangles, so the elbow and hand keep their detail
+    ms.compute_selection_by_condition_per_vertex(condselect='q > 0.5')
+    ms.compute_selection_transfer_vertex_to_face(inclusive=True)
+    n_arm = ms.current_mesh().selected_face_number()
+    ms.meshing_decimation_quadric_edge_collapse(targetfacenum=ms.current_mesh().face_number() - n_arm + 1600,
+                                                selected=True, preservetopology=True, qualitythr=0.5)
+    ms.set_selection_none()
     ms.meshing_decimation_quadric_edge_collapse(targetfacenum=29000, preservetopology=True, qualitythr=0.5)
     m = ms.current_mesh(); sk = trimesh.Trimesh(m.vertex_matrix(), m.face_matrix(), process=False)
     trimesh.repair.fix_normals(sk)
     out = os.path.join(bv.MODELS, 'skin.glb'); sk.export(out)
     pm.log(f'skin: {len(sk.faces)} triangles, watertight {sk.is_watertight}, parts {len(sk.split(only_watertight=False))}, '
-           f'{os.path.getsize(out) // 1024} KB; arm ends {arm_end - tC:.0f} mm above the capitellum, wrist {S_WRIST:.0f} mm down the forearm')
+           f'{os.path.getsize(out) // 1024} KB; shoulder top {SKIN_TOP:.0f} mm above the capitellum, wrist {S_WRIST:.0f} mm down the forearm')
     return sk, shell
 
 def preview(sk, shell):

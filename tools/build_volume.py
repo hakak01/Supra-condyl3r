@@ -6,7 +6,8 @@ The browser turns HU into attenuation the same way as the hip simulator (bone bo
   cortex      outer shell of each bone: ~1.0 mm at metaphysis/epiphysis, ~2 mm on the shaft
   fossae      olecranon + coronoid fossae rebuilt with a 1 mm septum (missing in the scan) -> hourglass on true lateral
   inside      trabecular bone with texture near the joint, marrow (soft-tissue density) in the shaft
-  soft tissue inside skin.glb, plus child-size arm and forearm cylinders (skin.glb is a thin 10 mm shell),
+  soft tissue inside skin.glb, plus child-size arm and forearm cylinders (volume built from the old 10 mm shell;
+              tools/build_skin.py now puts these same cylinders into skin.glb, so a rebuild gives the same outline),
               outline smoothed (4 mm); a 3.5 mm fat layer under the skin
 The scanned bones are short (~9 cm each side of the elbow), so the humeral and forearm shafts are extended
 straight (their own cross-section 4 mm before the cut end) until they leave the C-arm field.

@@ -26,3 +26,9 @@ Pass = wire withdrawn after entering bone. Columns = medial/lateral third at the
 
 ## Small change (skin modes)
 Done: "Show skin" tick box -> Skin menu: Ghost (see-through) / Full (normal opaque skin, bones and wire inside hidden) / Off. On Quest: left grip cycles the three; panel slider sets ghost see-through %. Tested on desktop (no errors).
+
+## Small change (skin looks like a real arm)
+Owner: the skin looked like a thin shell on the bones, not a real arm and forearm.
+Done: tools/build_skin.py = old 10 mm shell + child-size arm and forearm (round, ~52 mm and ~50 mm across, the same shape the X-ray already used), smoothed, cut 10 mm past the bone ends -> skin.glb. Ghost and Full both use it. Lateral epicondyle still thin (7 mm, was 6). Old shell is fully inside the new skin.
+Test: page loads, no errors; 3 test wires: lateral entry, bone hit and far-cortex exit as before (soft tissue to cortex 33 mm, was 30). Picture: docs/preview_skin.png (old vs new, lateral and anterior).
+Note: if prep_mesh.py finish is run again, run python3 tools/build_skin.py after it. X-ray volume not rebuilt (its outline already matched).

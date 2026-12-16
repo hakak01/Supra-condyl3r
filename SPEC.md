@@ -22,7 +22,7 @@ Steps:
 5. Determine side (left/right) from anatomy (olecranon posterior, ulnar nerve medial, capitellum lateral). Report the reasoning in 2 lines.
 6. Fit the elbow flexion axis: sphere fit to capitellum + circle fit to trochlear groove; axis = line through both centres. Save axis in public/models/elbow/rig.json.
 7. Measure humeral width (medial to lateral cortex) at the fracture level → rig.json ("fractureWidthMm"). Save fracture plane approximation (point + normal) → rig.json.
-8. Make a soft-tissue envelope: smooth offset surface around all bones (~10 mm, thinner over the olecranon and epicondyles, ~6 mm), in the 130° flexed pose, ≤30k triangles → skin.glb.
+8. Make a soft-tissue envelope: smooth offset surface around all bones (~10 mm, thinner over the olecranon and epicondyles, ~6 mm), in the 130° flexed pose, ≤30k triangles → skin.glb. Then tools/build_skin.py adds a child-size arm and forearm (owner request: skin must look like a real arm), same outline as the X-ray soft tissue.
 9. Export GLB in public/models/elbow/: humerus_proximal, humerus_distal, ulna, radius, ulnar_nerve, skin. One shared frame, mm → m at load.
 10. Previews in docs/: AP, lateral, each part coloured.
 11. CREDITS.md as in CLAUDE.md, listing the changes.

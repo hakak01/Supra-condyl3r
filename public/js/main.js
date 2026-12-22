@@ -52,6 +52,7 @@ addEventListener('resize', () => {
 const elbow = new THREE.Group();
 scene.add(elbow);
 const mm = new THREE.Group(); mm.scale.setScalar(0.001); elbow.add(mm); // GLBs are in mm: divide by 1000 once, here
+const bonesG = new THREE.Group(); mm.add(bonesG); // bones, nerve and the wires in bone: in MR they can be taken out of the arm (takeout.js)
 
 async function main() {
   const [rig, hdr, sc] = await Promise.all([MODELS + 'rig.json', VOL + 'elbow.json', MODELS + 'scoring.json'].map(f => fetch(f).then(r => r.json())));
@@ -80,7 +81,7 @@ async function main() {
       if (n === 'skin') o.renderOrder = 1;
     });
     if (rig.forearmParts.includes(n)) g.scene.applyMatrix4(toSkinPose); // scanned pose -> 130 deg (as the volume)
-    mm.add(g.scene);
+    (n === 'skin' ? mm : bonesG).add(g.scene);
     meshes[n] = g.scene;
   });
   meshes[NERVE].visible = false; // teaching only (checkbox)
@@ -160,6 +161,7 @@ async function main() {
     const all = logic.all();
     wireMeshes.forEach((m, i) => {
       const w = all[i]; m.visible = !!w; if (!w) return;
+      const home = w.inBone ? bonesG : mm; if (m.parent !== home) home.add(m); // a wire in bone goes with the bones
       const a = w.hub, d = w.tip.sub(a);
       m.scale.set(w.diam / 2, d.length(), w.diam / 2);
       m.position.copy(a).addScaledVector(d, 0.5);
@@ -304,7 +306,7 @@ async function main() {
   tune('gamma', v => { drr.params.gamma = v; });
   setSliders(sliderDir()); refreshUI(); setView(0);
   if (innerWidth < 600) $('more').open = false; // phone: leave room to tap the arm
-  const mr = setupMR({ renderer, scene, camera, elbow, mm, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $,
+  const mr = setupMR({ renderer, scene, camera, elbow, mm, bonesG, bonesRM, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $,
     setSide, setPose, onTable: () => { onTable(isRight(), isAP()); mirrorView(); } });
   showSide();
   if (location.search.includes('debug')) window.trainer = { logic, ctx, camera, mm, rig, state, sliderDir, mr }; // for automated tests

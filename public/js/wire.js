@@ -62,6 +62,7 @@ export class Wire {
   point(t, v = new THREE.Vector3()) { return v.copy(this.entry).addScaledVector(this.dir, t); }
   get tip() { return this.point(this.depth); }
   get hub() { return this.point(this.depth - WIRE_LEN_MM); }
+  get inBone() { return this.iv.some(i => i.t0 < this.depth - EPS); }
   boneAt(t) { return this.iv.find(i => t > i.t0 + EPS && t < i.t1 - EPS); }
   nextBone(t) { return this.iv.find(i => i.t0 >= t - EPS); }
   lastExit(t) { return Math.max(-Infinity, ...this.iv.filter(i => i.t1 <= t + EPS).map(i => i.t1)); }

@@ -105,3 +105,12 @@ Not tested on the real headset. Next: owner says if 3 mm and the speed feel righ
 Done: "Finish -> score" button and score page removed. In its place "Start again" (it was on the score page): clears wires, counters and now also the old X-ray; asks first if wires are in.
 Kept: js/score.js (not loaded) and its rules in SPEC section 3, so it can come back later. To restore: see the commit "Switch off scoring". Shots and passes are still counted on the screen.
 Review points about the score (1-3, 4, in-MR score) wait until scoring returns.
+
+## Bones out to look at them (owner request)
+Done: js/takeout.js. In MR a blue bone icon floats near the shoulder end of the humerus, about 7 cm above the cloth. Hand at the icon + GRIP = bones and all wires in bone come out in the hand (skin stays). Size 1-4x: thumbstick up / down, or both grips and hands apart. Let go = stays there. Grip at the icon or any bone = hold again. Near the old place (8 cm) = goes back by itself, real size.
+While out: the wire waits exactly as it was; X-rays still show the arm in the box. A wire only in soft tissue stays in the arm.
+Goes back at once with: elbow or position change, box calibration, Exit MR. Grip away from the icon and bones = skin, as before.
+Small box: the menu stands a little further out, clear of the icon.
+Test: Quest emulator, left / right elbow x lateral / AP, 19 checks each: pass. Web page (desktop, phone size): works as before; bones out is not on the web page. Picture: docs/bones_out.png.
+Not tested on the real headset. Problem: when enlarged, small steps show where the made-up long parts of humerus, radius and ulna join the scanned bone (tools/build_skin.py); they are not fractures.
+Next: owner tests the reach (9 cm at the icon, 5 cm at a bone) and says if the joins should be smoothed.

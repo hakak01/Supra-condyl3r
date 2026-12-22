@@ -14,6 +14,7 @@ import { MOVES, TURNS } from './finetunemath.js';
 import { rods, saveRods, otherHand, rodReady, rodPose, rodLen, rodSummary } from './rods.js';
 import { poseElbow, poseAxes } from './carm.js';
 import { solveBox, sameCorner } from './boxmath.js';
+import { TakeOut } from './takeout.js';
 
 const BOX_KEY = 'box3D', FIT_KEY = { lat: 'boxFit', ap: 'boxFitAP' }, HAND_KEY = 'supracondylar.wireHand';
 const CORNERS = ['FRONT-LEFT, TOP', 'FRONT-RIGHT, TOP', 'BACK-LEFT, BOTTOM'];
@@ -23,6 +24,7 @@ const BACK_MM = 200;            // the rod line is traced from this far behind t
 const FOLLOW_MM = 0.2, FOLLOW_DEG = 0.2; // a free wire follows the rod when it moves more than this
 const TOP_R_MM = 25;            // skin top = highest lateral skin point within this radius of the isocentre
 const ON_BOX_MM = 100;          // the part of the arm this near the isocentre must fit in the box
+const SHOULDER_M = 0.25;         // the bone icon (takeout.js) is this far from the middle of the box: the menu stays clear of it
 const SINK_MM = 20;             // the lateral skin is this far inside the box (less in a small box: then the arm is in the middle)
 const NO_FIT = { x: 0, y: 0, z: 0, yaw: 0, tilt: 0, flip: false };
 
@@ -31,7 +33,7 @@ const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 const wrap = (t, n) => { const out = ['']; for (const w of t.split(' ')) { if ((out.at(-1) + ' ' + w).trim().length > n) out.push(w); else out[out.length - 1] = (out.at(-1) + ' ' + w).trim(); } return out; };
 
 export function setupMR(app) {
-  const { renderer, scene, camera, elbow, mm, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $, setSide, setPose, onTable } = app;
+  const { renderer, scene, camera, elbow, mm, bonesG, bonesRM, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $, setSide, setPose, onTable } = app;
   const isoM = ctx.iso.clone().multiplyScalar(0.001); // isocentre in the elbow group (metres)
   const D2R = THREE.MathUtils.degToRad;
 
@@ -165,6 +167,7 @@ export function setupMR(app) {
   const boxSay = (m, bad = false) => { mr.boxMsg = m; mr.boxBad = bad; };
   function openBox() {
     if (!rodReady(wireHand)) { say(needRod()); return; }
+    taken.reset();
     setPage('box'); mr.corners = []; boxSay(''); drawDots();
     elbow.visible = boxViz.visible = monitor.root.visible = false;
     const head = headPos(); mr.heads = [head]; // the menu goes further away, at eye height: above the sight line to the box
@@ -211,6 +214,16 @@ export function setupMR(app) {
     poseElbow(elbow, { LA, PO, SH }, isoM, axes, isoW, nudges);
   }
   const nudge = (k, d) => () => { fit[k] = k === 'flip' ? !fit.flip : +(fit[k] + d).toFixed(1); save(FIT_KEY[state.pose], fit); placeElbow(); };
+
+  // ---------- take the bones out (takeout.js) ----------
+  const hp = bonesRM.meshes[0].geometry.attributes.position, end = new THREE.Vector3(); // shoulder end of the humerus (mm)
+  let far = -Infinity, n = 0;
+  for (let i = 0; i < hp.count; i++) far = Math.max(far, v.fromBufferAttribute(hp, i).dot(SH));
+  for (let i = 0; i < hp.count; i++) if (v.fromBufferAttribute(hp, i).dot(SH) > far - 5) { end.add(v); n++; }
+  const taken = new TakeOut({ scene, mm, group: bonesG, bones: bonesRM, iso: ctx.iso, end: end.divideScalar(n), axis: SH, pulse,
+    lift: p => p.addScaledVector(box.U, Math.max(0.08, box.C.clone().sub(p).dot(box.U) + 0.07)), // above the cloth, so the hand can reach it
+    onOut: () => { logic.bending = null; mr.err = ''; mr.drillAcc = 0; refreshUI(); }, // the wire waits (trackWire) until the bones are back
+    onHome: () => { mr.needOut = true; refreshUI(); } });
 
   // ---------- view and page controls ----------
   let lastObl = 30;
@@ -259,6 +272,10 @@ export function setupMR(app) {
     if (mr.msg && performance.now() < mr.msgUntil) return mr.msg;
     if (!rodReady(wireHand)) return needRod();
     if (!box) return 'Calibrate the box: rod tip on 2 top corners and 1 bottom corner';
+    if (taken.out) {
+      const x = `size ${taken.size.toFixed(1)}×`;
+      return taken.hold ? `Bones in hand, ${x}. To resize: stick up / down, or both grips + hands apart` : `Bones out, ${x}; the wire waits. Grip a bone = hold. Near the arm = back in`;
+    }
     if (mr.err) return mr.err;
     if (mr.needOut && !logic.active) return 'Pull the rod out of the skin for the next wire';
     const st = logic.state();
@@ -292,8 +309,8 @@ export function setupMR(app) {
     btn(372, 532, 168, 50, 'Reset fit', () => { fit = { ...NO_FIT }; save(FIT_KEY[state.pose], fit); placeElbow(); }, { size: 22 }),
     ...[() => `${W()}: trigger = forward · hold ${face(wireHand)[1]} = back · ${face(wireHand)[0]} = leave`,
       () => `${O()}: ${face(otherHand(wireHand))[0]} = shoot · ${face(otherHand(wireHand))[1]} = AP / lateral / oblique`,
-      'stick = oblique angle · grip = skin ghost / full / off', 'Rice = soft tissue only. Bone feel comes from', 'the buzz and the wire lock (line stays fixed).']
-      .map((label, i) => T(20, 600 + i * 28, 520, 28, label)),
+      'stick = oblique angle · grip = skin ghost / full / off', 'Grip at the bone icon (shoulder end) = bones out', 'Rice = soft tissue only. Bone feel comes from', 'the buzz and the wire lock (line stays fixed).']
+      .map((label, i) => T(20, 594 + i * 28, 520, 28, label)),
     btn(20, 770, 520, 74, 'Exit MR', () => exit(), { size: 34, ...EXIT }),
   ];
   // Rod page: the knee-tears calibration steps, for the RIGHT or the LEFT rod
@@ -359,8 +376,9 @@ export function setupMR(app) {
     camera.updateMatrixWorld();
     const head = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
     if (box) {
+      const clear = Math.max(0.32, SHOULDER_M + 0.41 - box.len / 2); // small box: beyond the shoulder end and its icon
       const eye = box.C.clone().addScaledVector(box.Z, box.depth / 2 + 0.35).addScaledVector(box.U, 0.55);
-      panel.mesh.position.copy(box.c[0]).addScaledVector(box.X, right ? box.len + 0.32 : -0.32).addScaledVector(box.U, 0.32);
+      panel.mesh.position.copy(box.c[0]).addScaledVector(box.X, right ? box.len + clear : -clear).addScaledVector(box.U, 0.32);
       monitor.root.position.copy(box.C).addScaledVector(box.Z, -box.depth / 2 - 0.25).addScaledVector(box.U, isAP() ? 0.23 + isoInBox().u / 1000 : 0.42); // AP position: the X-ray tube is above the elbow, look under it
       panel.mesh.lookAt(eye); monitor.root.lookAt(eye);
     } else {
@@ -377,7 +395,7 @@ export function setupMR(app) {
     const busy = mr.page === 'box' || (mr.page === 'main' && logic.active) ? wireC() : rec() ? hand(calHand) : null; // this trigger drills / records a corner / stops the recording: no buttons
     for (const s of ctrls) {
       let h = null;
-      if (s.source && s !== busy) {
+      if (s.source && s !== busy && !taken.holds(s)) {
         s.ctrl.updateMatrixWorld();
         ray.ray.origin.setFromMatrixPosition(s.ctrl.matrixWorld);
         ray.ray.direction.set(0, 0, -1).transformDirection(s.ctrl.matrixWorld);
@@ -405,6 +423,7 @@ export function setupMR(app) {
     return Math.sqrt(best);
   };
   function trackWire(dt, now) {
+    if (taken.out) return; // the bones are not in the arm
     const r = rod(); if (!r || !box || mr.page !== 'main') return;
     const R = r.s, back = !!R.source?.gamepad?.buttons[5]?.pressed; let w = logic.active, changed = false;
     if (w?.locked) logic.aim(r.dirM, r.tipM); // the hand no longer moves the wire: only a bending warning
@@ -462,7 +481,7 @@ export function setupMR(app) {
     ui.visible = true; loadBox(); setPage(rodReady(wireHand) ? 'main' : 'rod');
   });
   renderer.xr.addEventListener('sessionend', () => {
-    mr.active = false; setPage('main'); elbow.visible = true;
+    taken.reset(); mr.active = false; setPage('main'); elbow.visible = true;
     camera.position.copy(saved.cam); camera.quaternion.copy(saved.camQ); onTable();
     scene.background = saved.bg; ui.visible = false; boxViz.visible = false;
     dispatchEvent(new Event('resize')); refreshUI();
@@ -483,14 +502,16 @@ export function setupMR(app) {
       if (L) {
         if (L.edge[4]) $('shoot').click();
         if (L.edge[5]) cycleView();
-        if (L.edge[1]) setSkin(SKIN[(SKIN.indexOf($('skin').value) + 1) % 3]);
+        if (L.edge[1] && !taken.press(L)) setSkin(SKIN[(SKIN.indexOf($('skin').value) + 1) % 3]);
         const sx = L.source.gamepad?.axes[2] ?? 0;
-        if (Math.abs(sx) > 0.6) { if (now - (L.stickT || 0) > 300) { L.stickT = now; stepObl(Math.sign(sx)); } } else L.stickT = 0;
+        if (Math.abs(sx) > 0.6 && !taken.holds(L)) { if (now - (L.stickT || 0) > 300) { L.stickT = now; stepObl(Math.sign(sx)); } } else L.stickT = 0;
       }
+      if (R?.edge[1]) taken.press(R);
       if (R?.edge[4]) leave(); // B / Y (held) = back: trackWire
     } else if (mr.page === 'box') {
       if (R?.edge[5]) undoCorner(); else if (R?.edge[4]) closeBox('Box calibration cancelled');
     } else if (mr.page === 'rod' && hand(calHand)?.edge[4]) cal().next();
+    taken.frame(dt, mr.page === 'main' && !!box, ctrls);
     cal().update(now / 1000);
     updateRays();
     ft.update(dt, mr.page === 'tune');
@@ -499,6 +520,6 @@ export function setupMR(app) {
     panel.draw(); // redraws only when something shown has changed
   }
 
-  return { get active() { return mr.active; }, frame, start, exit, sideChanged: () => setWireHand(handFor(state.side)),
-    poseChanged: () => { fit = loadFit(); if (mr.active) { placeElbow(); placeUI(); } }, debug: { mr, ctrls, cals, rods, ft, panel, pages, wrist, setPage, get wireHand() { return wireHand; }, get calHand() { return calHand; }, get box() { return box; }, fit: () => fit, topMm, backMm, medMm } };
+  return { get active() { return mr.active; }, frame, start, exit, sideChanged: () => { taken.reset(); setWireHand(handFor(state.side)); },
+    poseChanged: () => { taken.reset(); fit = loadFit(); if (mr.active) { placeElbow(); placeUI(); } }, debug: { mr, taken, ctrls, cals, rods, ft, panel, pages, wrist, setPage, get wireHand() { return wireHand; }, get calHand() { return calHand; }, get box() { return box; }, fit: () => fit, topMm, backMm, medMm } };
 }

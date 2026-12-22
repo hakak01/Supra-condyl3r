@@ -75,3 +75,11 @@ Saved box format unchanged: an old saved box still loads.
 Test (Quest emulator): 225/225 corner presses recorded (5 seat/table set-ups, 15 rod angles; before, 51 of 288 were lost in a similar test); 24/24 orders give the same box; right elbow + left controller, undo, cancel, re-calibrate, exit, wire start in the box: pass.
 Limits: a very small box (12 x 10 cm) with 3 cm errors is refused about 1 time in 8. Standing at a box corner (45 deg) with a wrong order can turn the arm: use Re-calibrate box.
 Next: owner tests on the real Quest 3. Still open: review points 1-4, 6, 7, 9-11 above.
+
+## AP position (owner request)
+Done: option "Position": Lateral side up (as before, default) or AP = front of the elbow to the ceiling, as in theatre. Web page: More settings > Position. MR panel: "Position: LAT / AP". Saved for next time.
+AP: arm on its back surface on the arm table, forearm folded up over it, lateral side towards you, C-arm tube above / intensifier below for the AP view. Left elbow: proximal end right; right elbow: mirrored.
+MR: the arm lies ON the cloth (box = arm table), the wire goes in from the side through the air: no rice feel, only buzz and wire lock. Own fit nudges; X-ray screen lower (seen under the tube). Button refused while a wire is on the rod; wires already left in stay.
+Test: lateral position identical to before (both elbows); AP: page (left: tap, drill, X-ray, score) and Quest emulator (both elbows: full wire, buttons, fit, exit) pass. Picture: docs/ap_position.png.
+Not tested on the real headset. Watch: controller is only ~3 cm above cloth level, clear of a 30 x 20 cm box, but may touch a bigger one. Wire hand rule unchanged (left elbow = right hand); the hand on the distal side may be easier in AP: use the "Wire" button.
+Next: owner says if rice feel is wanted in AP (needs a cloth window in the side of the box).

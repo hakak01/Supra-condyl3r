@@ -5,7 +5,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRR } from './drr.js';
 import { Monitor } from './monitor.js';
-import { viewGeom, viewLabel, viewFrame, poseElbow } from './carm.js';
+import { viewGeom, viewLabel, viewFrame, poseElbow, poseAxes } from './carm.js';
 import { RayModel, WireLogic, MAX_WIRES } from './wire.js';
 import { scoreConstruct } from './score.js';
 import { setupMR } from './xrmode.js';
@@ -24,8 +24,10 @@ async function gunzip(buf) {
   return gunzipSync(new Uint8Array(buf));
 }
 
-const state = { view: 0, obl: 0, shots: 0, wireMm: 1.6, apAng: 35, latAng: 0, ghost: 0.25, side: 'left' };
+const state = { view: 0, obl: 0, shots: 0, wireMm: 1.6, apAng: 35, latAng: 0, ghost: 0.25, side: 'left', pose: 'lat' };
 try { if (localStorage.getItem('supracondylar.side') === 'right') state.side = 'right'; } catch (e) { /* private mode */ }
+try { if (localStorage.getItem('supracondylar.position') === 'ap') state.pose = 'ap'; } catch (e) { /* private mode */ }
+const isAP = () => state.pose === 'ap';       // AP position: front of the elbow to the ceiling; 'lat' = lateral side up (rice box)
 const isRight = () => state.side === 'right'; // right elbow = the left model mirrored (carm.js poseElbow)
 const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -90,14 +92,20 @@ async function main() {
   const SH = new THREE.Vector3().fromArray(hdr.humeralAxis).normalize();
   const LA = new THREE.Vector3().fromArray(rig.flexionAxis.direction); LA.addScaledVector(SH, -LA.dot(SH)).normalize();
   const PO = new THREE.Vector3().crossVectors(SH, LA);
-  // on the side table as in the rice box (xrmode.js): lateral side up, posterior away from you, humerus along the table
-  // (proximal = left for a left elbow, right for a right elbow)
+  // on the side table as on the rice box (xrmode.js), humerus along the table: lateral side up, or AP position = front to the
+  // ceiling with the lateral side towards you (carm.js poseAxes)
   const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
-  const onTable = right => poseElbow(elbow, { LA, PO, SH }, iso, { U: V3(0, 1, 0), P: V3(0, 0, -1), L: V3(right ? 1 : -1, 0, 0) }, V3(0, 1, 0));
-  onTable(false);
+  const onTable = (right, ap) => poseElbow(elbow, { LA, PO, SH }, iso, poseAxes(ap, right, V3(1, 0, 0), V3(0, 1, 0)), V3(0, 1, 0));
+  const skinBox = () => new THREE.Box3().setFromObject(meshes.skin, true);
   controls.target.set(0.03, 1.0, 0); // isocentre (between the epicondyles)
-  const room = makeRoom(new THREE.Box3().setFromObject(meshes.skin, true), 0.2); // floor + side table (hidden in MR: real box)
-  scene.add(room);
+  // floor + side table for each position, both built with the proximal end on the left (hidden in MR: real box)
+  const room = new THREE.Group(); scene.add(room);
+  onTable(true, true);
+  const bAP = skinBox().expandByPoint(V3(-0.3, 1, -0.12)).expandByPoint(V3(0, 1, 0.12)); // wider; its foot is clear of the intensifier
+  const roomAP = makeRoom(bAP, 0.2);
+  onTable(false, false);
+  const roomLat = makeRoom(skinBox(), 0.2);
+  room.add(roomLat, roomAP);
   const carmModel = new CArmModel(); // turns about the humerus with the view (AP / oblique / lateral)
   scene.add(carmModel.root);
   renderer.xr.addEventListener('sessionstart', () => { room.visible = false; });
@@ -259,16 +267,18 @@ async function main() {
     logic.wires = []; logic.active = null; logic.passes = 0; logic.bending = null;
     state.shots = 0; $('shots').textContent = 0; refreshUI();
   }
-  // left / right elbow. Desktop view: table, camera and monitor are mirrored with it (the headset has its own places)
-  let viewSide = 'left';
+  // left / right elbow and its position. Desktop view: table, camera and monitor are mirrored with the proximal end (the headset has its own places)
+  const proxRight = () => isRight() !== isAP();
+  let viewMirrored = false;
   function mirrorView() {
-    const s = isRight() ? -1 : 1;
-    if (viewSide !== state.side) { viewSide = state.side; camera.position.x *= -1; controls.target.x *= -1; }
+    const s = proxRight() ? -1 : 1;
+    if (viewMirrored !== proxRight()) { viewMirrored = proxRight(); camera.position.x *= -1; controls.target.x *= -1; }
     monitor.root.position.set(-0.3 * s, 1.45, -0.75); monitor.root.lookAt(-0.1 * s, 1.25, 0.52);
   }
   function showSide() {
-    drr.sideLetter = isRight() ? 'R' : 'L'; room.scale.x = isRight() ? -1 : 1; $('side').value = state.side;
-    if (!mr.active) { onTable(isRight()); mirrorView(); }
+    drr.sideLetter = isRight() ? 'R' : 'L'; $('side').value = state.side; $('pose').value = state.pose;
+    room.scale.x = proxRight() ? -1 : 1; roomAP.visible = isAP(); roomLat.visible = !isAP();
+    if (!mr.active) { onTable(isRight(), isAP()); mirrorView(); }
     updateBeam();
   }
   function setSide(side) { // another elbow = a new case
@@ -278,6 +288,13 @@ async function main() {
     newCase(); drr.clear(); monitor.imageUpdated(); $('busy').textContent = '';
     showSide(); mr.sideChanged();
   }
+  function setPose(pose) { // turns the whole arm: the wires, X-rays and score stay
+    if (pose === state.pose) return;
+    state.pose = pose;
+    try { localStorage.setItem('supracondylar.position', pose); } catch (e) { /* private mode */ }
+    showSide(); mr.poseChanged();
+  }
+  $('pose').onchange = e => setPose(e.target.value);
   $('side').onchange = e => {
     if (logic.all().length && !confirm('Change the elbow? The wires will be removed (new case).')) { e.target.value = state.side; return; }
     setSide(e.target.value);
@@ -294,7 +311,7 @@ async function main() {
   setSliders(sliderDir()); refreshUI(); setView(0);
   if (innerWidth < 600) $('more').open = false; // phone: leave room to tap the arm
   const mr = setupMR({ renderer, scene, camera, elbow, mm, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $,
-    setSide, onTable: () => { onTable(isRight()); mirrorView(); } });
+    setSide, setPose, onTable: () => { onTable(isRight(), isAP()); mirrorView(); } });
   showSide();
   if (location.search.includes('debug')) window.trainer = { logic, ctx, camera, mm, rig, state, sliderDir, mr }; // for automated tests
   $('loading').remove();

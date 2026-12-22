@@ -3,7 +3,7 @@
 // elbow, left controller for a right elbow (a rod on each; the wire hand can also be chosen by hand).
 // Rod: tip + direction calibrated as in hakak01/knee-tears (calibration.js, finetune.js), one calibration per controller (rods.js).
 // Box: rod tip on 3 corners of the box top, any order (boxmath.js), on its own page. The elbow lies in the box, lateral side up, humerus along the box length,
-// highest point of the lateral skin level with the cloth. Shared settings (view, skin, nerve, wire size, shoot, leave,
+// highest point of the lateral skin level with the cloth. AP position: it lies ON the cloth instead (as on an arm table), front to the ceiling. Shared settings (view, skin, nerve, wire size, shoot, leave,
 // withdraw) press the page's own controls, so the page and MR always agree. Panels: panel.js.
 import * as THREE from 'three';
 import { Panel } from './panel.js';
@@ -11,10 +11,10 @@ import { Calibrator, COLORS } from './calibration.js';
 import { FineTune, MOVE_LABEL, TURN_LABEL } from './finetune.js';
 import { MOVES, TURNS } from './finetunemath.js';
 import { rods, saveRods, otherHand, rodReady, rodPose, rodLen, rodSummary } from './rods.js';
-import { poseElbow } from './carm.js';
+import { poseElbow, poseAxes } from './carm.js';
 import { solveBox, sameCorner } from './boxmath.js';
 
-const BOX_KEY = 'boxCorners', FIT_KEY = 'boxFit', HAND_KEY = 'supracondylar.wireHand';
+const BOX_KEY = 'boxCorners', FIT_KEY = { lat: 'boxFit', ap: 'boxFitAP' }, HAND_KEY = 'supracondylar.wireHand';
 const CORNERS = ['FRONT-LEFT', 'FRONT-RIGHT', 'BACK-LEFT'];
 const DRILL_MM_S = 8;           // drilling speed while the trigger is held
 const PUSH_LAG_MM = 3;          // drilling needs the rod pushed in to within this of the wire tip
@@ -22,6 +22,7 @@ const NERVE_WARN_MM = 5;        // warning buzz when the wire tip is this close 
 const BACK_MM = 200;            // the rod line is traced from this far behind the tip to find the skin
 const FOLLOW_MM = 0.2, FOLLOW_DEG = 0.2; // a free wire follows the rod when it moves more than this
 const TOP_R_MM = 25;            // skin top = highest lateral skin point within this radius of the isocentre
+const ON_BOX_MM = 100;          // AP position: the part of the arm this near the isocentre lies on the cloth
 const NO_FIT = { x: 0, y: 0, z: 0, yaw: 0, tilt: 0, flip: false };
 
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
@@ -29,22 +30,24 @@ const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 const wrap = (t, n) => { const out = ['']; for (const w of t.split(' ')) { if ((out.at(-1) + ' ' + w).trim().length > n) out.push(w); else out[out.length - 1] = (out.at(-1) + ' ' + w).trim(); } return out; };
 
 export function setupMR(app) {
-  const { renderer, scene, camera, elbow, mm, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $, setSide, onTable } = app;
+  const { renderer, scene, camera, elbow, mm, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $, setSide, setPose, onTable } = app;
   const isoM = ctx.iso.clone().multiplyScalar(0.001); // isocentre in the elbow group (metres)
   const D2R = THREE.MathUtils.degToRad;
 
   // highest lateral skin point near the elbow (mm above the isocentre): it touches the cloth
   const sp = skinRM.meshes[0].geometry.attributes.position, v = new THREE.Vector3();
-  let topMm = 0;
+  let topMm = 0, backMm = 0; // backMm = lowest point of the back of the arm (mm below the isocentre) in the AP position
   for (let i = 0; i < sp.count; i++) {
     v.fromBufferAttribute(sp, i).sub(ctx.iso);
     if (Math.hypot(v.dot(SH), v.dot(PO)) < TOP_R_MM) topMm = Math.max(topMm, v.dot(LA));
+    if (Math.abs(v.dot(SH)) < ON_BOX_MM) backMm = Math.max(backMm, v.dot(PO));
   }
   const SKIN = ['ghost', 'full', 'off'], setSkin = m => { $('skin').value = m; $('skin').dispatchEvent(new Event('change')); };
 
   const mr = { active: false, frames: 0, msg: '', err: '', corners: [], heads: [], boxMsg: '', boxBad: false, needOut: false, key: 'none',
     drillAcc: 0, lastBuzz: 0, lastWarn: 0, page: 'main', sideAsk: -1e9 };
-  let box = null, fit = { ...NO_FIT, ...load(FIT_KEY, {}) };
+  const isAP = () => state.pose === 'ap', loadFit = () => ({ ...NO_FIT, ...load(FIT_KEY[state.pose], {}) }); // each position has its own fit
+  let box = null, fit = loadFit();
   const handFor = side => (side === 'right' ? 'left' : 'right'); // the hand that comes in from the distal-lateral side
   let wireHand = load(HAND_KEY, null); if (wireHand !== 'right' && wireHand !== 'left') wireHand = handFor(state.side);
   let calHand = wireHand; // the rod shown on the Rod page
@@ -186,17 +189,17 @@ export function setupMR(app) {
 
   // elbow in the box: lateral up, humerus along the box length, forearm towards you, skin top on the cloth, then the fit nudges.
   // Left elbow: proximal = left end of the box; right elbow (mirrored): right end. Swap ends turns it half round.
+  // AP position: on the cloth, front to the ceiling, lateral side towards you, proximal = right end for a left elbow.
   function placeElbow() {
     if (!mr.active) return;
     elbow.visible = !!box; if (!box) return;
-    const L0 = box.X.clone().multiplyScalar(fit.flip ? 1 : -1), P = new THREE.Vector3().crossVectors(L0, box.U);
-    const L = state.side === 'right' ? L0.clone().negate() : L0;
-    const nudges = new THREE.Quaternion().setFromAxisAngle(box.U, D2R(fit.yaw)).multiply(new THREE.Quaternion().setFromAxisAngle(L0, D2R(fit.tilt)));
-    const isoW = box.C.clone().addScaledVector(box.U, (fit.y - topMm) / 1000)
+    const axes = poseAxes(isAP(), state.side === 'right', box.X, box.U, fit.flip);
+    const nudges = new THREE.Quaternion().setFromAxisAngle(box.U, D2R(fit.yaw)).multiply(new THREE.Quaternion().setFromAxisAngle(axes.H, D2R(fit.tilt)));
+    const isoW = box.C.clone().addScaledVector(box.U, (fit.y + (isAP() ? backMm : -topMm)) / 1000)
       .addScaledVector(box.X, fit.x / 1000).addScaledVector(box.Z, fit.z / 1000);
-    poseElbow(elbow, { LA, PO, SH }, isoM, { U: box.U, P, L }, isoW, nudges);
+    poseElbow(elbow, { LA, PO, SH }, isoM, axes, isoW, nudges);
   }
-  const nudge = (k, d) => () => { fit[k] = k === 'flip' ? !fit.flip : +(fit[k] + d).toFixed(1); save(FIT_KEY, fit); placeElbow(); };
+  const nudge = (k, d) => () => { fit[k] = k === 'flip' ? !fit.flip : +(fit[k] + d).toFixed(1); save(FIT_KEY[state.pose], fit); placeElbow(); };
 
   // ---------- view and page controls ----------
   let lastObl = 30;
@@ -225,6 +228,12 @@ export function setupMR(app) {
     setSide(state.side === 'right' ? 'left' : 'right'); // also gives the wire to the other hand
     placeElbow(); placeUI();
   }
+  function changePose() { // the wires stay in the bone and turn with the arm; a wire on the rod cannot
+    if (logic.active) { say('Leave or withdraw the wire first'); return; }
+    setPose(isAP() ? 'lat' : 'ap');
+    mr.needOut = true; mr.err = ''; // the arm may land on the rod: pull it out before the next wire
+    say(isAP() ? 'AP position: front of the elbow to the ceiling, on the cloth. Wire from the side.' : 'Lateral position: lateral side up, in the box');
+  }
   function setPage(p) {
     for (const c of Object.values(cals)) if (c.isRecording()) c.reset(); // a half recording is not used
     if (p !== 'tune') ft.update(0, false);
@@ -242,7 +251,7 @@ export function setupMR(app) {
     if (mr.err) return mr.err;
     if (mr.needOut && !logic.active) return 'Pull the rod out of the skin for the next wire';
     const st = logic.state();
-    if (st.key === 'none' && !logic.full) return 'Push the rod tip through the cloth to start a wire';
+    if (st.key === 'none' && !logic.full) return isAP() ? 'Push the rod tip into the lateral skin (side facing you) to start a wire' : 'Push the rod tip through the cloth to start a wire';
     if (st.key === 'outside') return 'Tip at the skin: aim, then push in';
     return st.text;
   };
@@ -256,8 +265,9 @@ export function setupMR(app) {
     T(20, 56, 520, 30, () => wrap(statusText(), 40)[0], { size: 24, weight: 700, color: '#ffe08a' }),
     T(20, 88, 520, 30, () => wrap(statusText(), 40).slice(1).join(' '), { size: 24, weight: 700, color: '#ffe08a' }),
     T(20, 124, 520, 28, () => `Wires ${logic.wires.length}/4 · passes ${logic.passes} · ${$('viewname').textContent} · shots ${state.shots}`, { size: 22 }),
-    btn(20, 162, 255, 54, () => `Elbow: ${state.side.toUpperCase()}`, changeElbow, { color: '#2d4f80' }),
-    btn(285, 162, 255, 54, () => `Wire: ${wireHand.toUpperCase()} hand`, () => setWireHand(otherHand(wireHand)), { color: '#2d4f80' }),
+    btn(20, 162, 158, 54, () => `Elbow: ${state.side.toUpperCase()}`, changeElbow, { color: '#2d4f80', size: 21 }),
+    btn(186, 162, 158, 54, () => `Position: ${isAP() ? 'AP' : 'LAT'}`, changePose, { color: '#2d4f80', size: 21 }),
+    btn(352, 162, 188, 54, () => `Wire: ${wireHand.toUpperCase()} hand`, () => setWireHand(otherHand(wireHand)), { color: '#2d4f80', size: 21 }),
     btn(20, 226, 255, 54, 'Calibrate rods', () => { calHand = wireHand; ft.select(calHand); setPage('rod'); }),
     btn(285, 226, 255, 54, () => (box ? 'Re-calibrate box' : 'Calibrate box'), openBox),
     { type: 'slider', x: 30, y: 326, w: 500, h: 28, label: () => `Skin: ${$('skin').value} · ghost ${Math.round(state.ghost * 100)}%`,
@@ -268,7 +278,7 @@ export function setupMR(app) {
     T(20, 444, 520, 26, fitText),
     ...row(474, 50, [['Left', nudge('x', -1)], ['Right', nudge('x', 1)], ['Back', nudge('z', -1)], ['Front', nudge('z', 1)], ['Down', nudge('y', -1)], ['Up', nudge('y', 1)]]),
     ...row(532, 50, [['↺ 1°', nudge('yaw', 1)], ['↻ 1°', nudge('yaw', -1)], ['Tilt +', nudge('tilt', 1)], ['Tilt −', nudge('tilt', -1)]]),
-    btn(372, 532, 168, 50, 'Reset fit', () => { fit = { ...NO_FIT }; save(FIT_KEY, fit); placeElbow(); }, { size: 22 }),
+    btn(372, 532, 168, 50, 'Reset fit', () => { fit = { ...NO_FIT }; save(FIT_KEY[state.pose], fit); placeElbow(); }, { size: 22 }),
     ...[() => `${W()}: trigger = drill · ${face(wireHand)[0]} = leave wire · ${face(wireHand)[1]} = withdraw`,
       () => `${O()}: ${face(otherHand(wireHand))[0]} = shoot · ${face(otherHand(wireHand))[1]} = AP / lateral / oblique`,
       'stick = oblique angle · grip = skin ghost / full / off', 'Rice = soft tissue only. Bone feel comes from', 'the buzz and the wire lock (line stays fixed).']
@@ -333,13 +343,13 @@ export function setupMR(app) {
   const panels = s => (s.grip === wrist.mesh.parent ? [panel] : [panel, wrist]).filter(p => p.mesh.parent).map(p => p.mesh);
 
   function placeUI() { // panel beside the proximal end of the box (away from the wire hand), monitor behind it, both facing the trainee
-    const right = state.side === 'right';
+    const right = (state.side === 'right') !== isAP(); // proximal end on the right
     camera.updateMatrixWorld();
     const head = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
     if (box) {
       const eye = box.C.clone().addScaledVector(box.Z, box.depth / 2 + 0.35).addScaledVector(box.U, 0.55);
       panel.mesh.position.copy(box.c[0]).addScaledVector(box.X, right ? box.len + 0.32 : -0.32).addScaledVector(box.U, 0.32);
-      monitor.root.position.copy(box.C).addScaledVector(box.Z, -box.depth / 2 - 0.25).addScaledVector(box.U, 0.42);
+      monitor.root.position.copy(box.C).addScaledVector(box.Z, -box.depth / 2 - 0.25).addScaledVector(box.U, isAP() ? 0.26 : 0.42); // AP position: the X-ray tube is above the elbow, look under it
       panel.mesh.lookAt(eye); monitor.root.lookAt(eye);
     } else {
       const fwd = camera.getWorldDirection(new THREE.Vector3()); fwd.y = 0; fwd.normalize();
@@ -482,5 +492,6 @@ export function setupMR(app) {
     panel.draw(); // redraws only when something shown has changed
   }
 
-  return { get active() { return mr.active; }, frame, start, exit, sideChanged: () => setWireHand(handFor(state.side)), debug: { mr, ctrls, cals, rods, ft, panel, pages, wrist, setPage, get wireHand() { return wireHand; }, get calHand() { return calHand; }, get box() { return box; }, fit: () => fit, topMm } };
+  return { get active() { return mr.active; }, frame, start, exit, sideChanged: () => setWireHand(handFor(state.side)),
+    poseChanged: () => { fit = loadFit(); if (mr.active) { placeElbow(); placeUI(); } }, debug: { mr, ctrls, cals, rods, ft, panel, pages, wrist, setPage, get wireHand() { return wireHand; }, get calHand() { return calHand; }, get box() { return box; }, fit: () => fit, topMm, backMm } };
 }

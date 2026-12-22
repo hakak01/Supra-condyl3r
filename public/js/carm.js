@@ -39,6 +39,15 @@ export function viewLabel(a) {
   return `OBL ${a > 0 ? '+' : ''}${a}° (tube ${a > 0 ? 'lat' : 'med'})`;
 }
 
+/** Room directions for poseElbow. X = to the right, up = out of the table or box top (you stand at the front).
+ *  Lateral position: lateral side up, posterior away from you, a left elbow has its proximal end on the left.
+ *  AP position (ap): front of the elbow to the ceiling, lateral side towards you, a left elbow has its proximal end on the right.
+ *  A right elbow is the mirror image. flip = turned half round. H = humerus line, for the tilt nudge. */
+export function poseAxes(ap, right, X, up, flip = false) {
+  const H = X.clone().multiplyScalar(ap !== flip ? 1 : -1), side = new THREE.Vector3().crossVectors(H, up);
+  return { H, U: ap ? side : up.clone(), P: ap ? up.clone().negate() : side, L: right ? H.clone().negate() : H };
+}
+
 /** Turn / mirror the elbow group so that lateral (LA) points along room U, posterior (PO) along P and proximal (SH) along L, with the
  *  isocentre at `at` (m). A right elbow is the LEFT model mirrored: L then points the other way and the group gets scale x = -1.
  *  All wire logic works in the model frame, so it needs no change. extra = small room turn put on top (fit nudges). */

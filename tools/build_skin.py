@@ -182,14 +182,17 @@ def hand_sdf(P):
 def bv_ball(r):
     k = int(np.ceil(r)); z, y, x = np.mgrid[-k:k + 1, -k:k + 1, -k:k + 1]; return x * x + y * y + z * z <= r * r
 
-def main():
+def main(pose=None):
+    """pose = None: the 130 deg skin -> skin.glb. pose = 4x4 matrix (scanned pose -> another flexion, tools/build_poses.py): returns that skin only"""
     import pymeshlab
     from skimage import measure
     rig = json.load(open(os.path.join(bv.MODELS, 'rig.json')))
     fa = rig['flexionAxis']; C = np.array(rig['capitellum']['centre'])
-    Rf = trimesh.transformations.rotation_matrix(np.radians(rig['forearmRotationToSkinPoseDeg']), fa['direction'], fa['point'])
-    extend_bones(rig, C, Rf)
-    extend_humerus(C)
+    R130 = Rf = trimesh.transformations.rotation_matrix(np.radians(rig['forearmRotationToSkinPoseDeg']), fa['direction'], fa['point'])
+    if pose is None:
+        extend_bones(rig, C, Rf)
+        extend_humerus(C)
+    else: Rf = pose
     M = {n: bv.load(n) for n in ['humerus_proximal', 'humerus_distal', 'ulna', 'radius']}   # forearm in the scanned pose
     olec = trimesh.transform_points([rig['skinThinPoints']['olecranonAt130']], np.linalg.inv(Rf))[0]
     ch, uh = bv.humerus_axis(M['humerus_proximal'].vertices, C); tC = (C - ch) @ uh
@@ -203,7 +206,12 @@ def main():
     tC = (C - ch) @ uh
     arm_end = tC + SKIN_TOP + 1.0
     ant = uh - (uh @ uf) * uf; ant /= np.linalg.norm(ant)          # towards the arm = radial side here (mid-prone)
+    if pose is not None:                                            # the radial side at 130 deg, carried along with the forearm
+        B = (Rf @ np.linalg.inv(R130))[:3, :3]; u0 = B.T @ uf; ant = uh - (uh @ u0) * u0; ant = B @ ant / np.linalg.norm(ant)
     lat = np.cross(ant, uf)                                         # anatomical lateral = dorsal side here
+
+    # straighter elbow (other poses only): arm and forearm run into each other at full width, no waist at the joint
+    full = 0.0 if pose is None else 1 - bv.smooth(50, 100, np.degrees(np.arccos(np.clip(-uh @ uf, -1, 1))))
 
     # hand frame at the wrist crease: u distal (wrist 10 deg extended), r towards the thumb (radial), d dorsal
     ext = np.radians(10); hu = np.cos(ext) * uf + np.sin(ext) * lat; hd = -np.sin(ext) * uf + np.cos(ext) * lat; hr = ant
@@ -226,6 +234,8 @@ def main():
     P, shp = g.pts([0, 0, 0], g.n)
     def rad(c, u): d = P - c; t = d @ u; return t, np.linalg.norm(d - t[:, None] * u, axis=1)
     ta, ra = rad(ch, uh); tfa, rfa = rad(cf, uf)
+    if pose is not None:                                            # near-straight elbow: compare the two half-lines from the joint, not whole lines
+        rfa, ra = np.hypot(rfa, np.minimum(tfa - tf, 0)), np.hypot(ra, np.minimum(ta - tC, 0))
     fside = (rfa < ra).reshape(shp)                                 # voxel nearer the forearm axis than the arm axis
     sf = (tfa - tf).reshape(shp)                                    # mm from the capitellum along the forearm
 
@@ -238,11 +248,11 @@ def main():
     H_CAP = SKIN_TOP - 30.0                                         # the cap is half an ellipsoid, 30 mm high
     def arm_sec(h):                                                 # centre (x lateral, y posterior), half widths
         D = bv.smooth(95, 160, h); Bc = bv.smooth(45, 70, h) * (1 - bv.smooth(100, 125, h)); s_ = bv.smooth(50, 70, h)
-        R0 = 21.5 + 5 * bv.smooth(10, 50, h)
+        R0 = 21.5 + 5 * bv.smooth(10, 50, h) + 2.5 * full * (1 - bv.smooth(10, 50, h))
         return 2.0 * D, -0.8 * Bc, R0 - 0.8 * s_ + 2.5 * D, R0 + 0.2 * s_ + 0.8 * Bc + 3.0 * D
     ox, oy, ax_, ay_ = arm_sec(np.minimum(hh, H_CAP))
     zc = np.maximum(hh - H_CAP, 0) / 30.0
-    soft |= ((hh >= 10) & (((xh - ox) / ax_)**2 + ((yh - oy) / ay_)**2 + zc**2 <= 1)).reshape(shp)
+    soft |= ((hh >= 10 - 25 * full) & (((xh - ox) / ax_)**2 + ((yh - oy) / ay_)**2 + zc**2 <= 1)).reshape(shp)
     del hh, xh, yh, ox, oy, ax_, ay_, zc
 
     # forearm (owner: compare with a normal child's forearm). Forearm is in mid-prone: radius towards the arm,
@@ -258,6 +268,7 @@ def main():
     ulna_edge = profile(ul, lambda d: (d @ ant).min(), 20, 72)      # subcutaneous border of the ulna
     mid_x = profile(bv2, lambda d: ((d @ lat).min() + (d @ lat).max()) / 2, 20, 92)
     ramp = 0.64 + 0.36 * bv.smooth(22, 50, S)                       # grows out of the elbow (as before)
+    ramp += 0.32 * full * (1 - bv.smooth(22, 50, S))
     circ = 152 * ramp - 22 * bv.smooth(60, 150, S)                  # mm round: 152 max -> ~130 at the wrist
     ratio = 1.08 + 0.32 * bv.smooth(45, 150, S)                     # breadth / depth
     per1 = np.pi * (3 * (1 + 1 / ratio) - np.sqrt((3 + 1 / ratio) * (1 + 3 / ratio)))   # ellipse perimeter, a = 1
@@ -267,7 +278,7 @@ def main():
     d = P - cf; x, y = (d @ lat).reshape(shp), (d @ ant).reshape(shp)
     e = lambda v: np.interp(sf, S, v)
     soft &= ~(fside & (sf > 25) & (dbone > 10 - 6 * bv.smooth(25, 45, sf)))   # thin the 10 mm shell to 4 mm on the forearm
-    soft |= fside & (sf >= 22) & (sf <= S_WRIST + 12) & (((x - e(cx)) / e(B))**2 + ((y - e(cy)) / e(A))**2 <= 1)
+    soft |= fside & (sf >= 22 - 30 * full) & (sf <= S_WRIST + 12) & (((x - e(cx)) / e(B))**2 + ((y - e(cy)) / e(A))**2 <= 1)
     del x, y, d, dbone
 
     # flat end of the arm (voxels nearer the arm axis); the forearm runs into the hand
@@ -299,6 +310,7 @@ def main():
     ms.meshing_decimation_quadric_edge_collapse(targetfacenum=29000, preservetopology=True, qualitythr=0.5)
     m = ms.current_mesh(); sk = trimesh.Trimesh(m.vertex_matrix(), m.face_matrix(), process=False)
     trimesh.repair.fix_normals(sk)
+    if pose is not None: return sk
     out = os.path.join(bv.MODELS, 'skin.glb'); sk.export(out)
     pm.log(f'skin: {len(sk.faces)} triangles, watertight {sk.is_watertight}, parts {len(sk.split(only_watertight=False))}, '
            f'{os.path.getsize(out) // 1024} KB; shoulder top {SKIN_TOP:.0f} mm above the capitellum, wrist {S_WRIST:.0f} mm down the forearm')

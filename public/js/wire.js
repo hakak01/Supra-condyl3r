@@ -26,6 +26,8 @@ export class RayModel {
     });
     this.ray = new THREE.Raycaster();
   }
+  /** move one part (ulna, radius: motion.js); M = Matrix4 in the mm model frame */
+  move(name, M) { const m = this.meshes.find(x => x.name === name); m.matrixAutoUpdate = false; m.matrixWorld.copy(M); }
   /** inside intervals along the line entry + t*dir: [{part, t0, t1}] (t in mm from entry), sorted by t0 */
   intervals(entry, dir) {
     this.ray.set(entry.clone().addScaledVector(dir, -REACH), dir);
@@ -34,7 +36,7 @@ export class RayModel {
     for (const m of this.meshes) {
       let tin = null;
       for (const h of this.ray.intersectObject(m, false)) {
-        const t = h.distance - REACH, entering = h.face.normal.dot(dir) < 0;
+        const t = h.distance - REACH, entering = h.face.normal.clone().transformDirection(m.matrixWorld).dot(dir) < 0;
         if (entering && tin === null) tin = t;
         else if (!entering && tin !== null) { out.push({ part: m.name, t0: tin, t1: t }); tin = null; }
       }

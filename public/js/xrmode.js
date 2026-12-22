@@ -26,6 +26,7 @@ const TOP_R_MM = 25;            // skin top = highest lateral skin point within 
 const ON_BOX_MM = 100;          // the part of the arm this near the isocentre must fit in the box
 const SHOULDER_M = 0.25;         // the bone icon (takeout.js) is this far from the middle of the box: the menu stays clear of it
 const SINK_MM = 20;             // the lateral skin is this far inside the box (less in a small box: then the arm is in the middle)
+const FORE_MM = 90, FORE_FROM = 70, FORE_TO = 270; // grip within 9 cm of the forearm or hand (7-27 cm from the elbow) = hold it
 const NO_FIT = { x: 0, y: 0, z: 0, yaw: 0, tilt: 0, flip: false };
 
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
@@ -33,7 +34,7 @@ const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 const wrap = (t, n) => { const out = ['']; for (const w of t.split(' ')) { if ((out.at(-1) + ' ' + w).trim().length > n) out.push(w); else out[out.length - 1] = (out.at(-1) + ' ' + w).trim(); } return out; };
 
 export function setupMR(app) {
-  const { renderer, scene, camera, elbow, mm, bonesG, bonesRM, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $, setSide, setPose, onTable } = app;
+  const { renderer, scene, camera, elbow, mm, bonesG, bonesRM, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $, setSide, setPose, onTable, motion, moveElbow, elbowStuck, rotName } = app;
   const isoM = ctx.iso.clone().multiplyScalar(0.001); // isocentre in the elbow group (metres)
   const D2R = THREE.MathUtils.degToRad;
 
@@ -225,6 +226,42 @@ export function setupMR(app) {
     onOut: () => { logic.bending = null; mr.err = ''; mr.drillAcc = 0; refreshUI(); }, // the wire waits (trackWire) until the bones are back
     onHome: () => { mr.needOut = true; refreshUI(); } });
 
+  // ---------- move the elbow by hand (motion.js): hold the forearm or hand with the grip button; the humerus stays still ----------
+  let fore = null, movedAt = 0; // fore = { s, at, flex, rot }: the holding controller, its place on the radius, the pose (free, before the limits)
+  const inModel = s => { s.grip.updateMatrixWorld(); mm.updateWorldMatrix(true, false); return mm.matrixWorld.clone().invert().multiply(s.grip.matrixWorld); };
+  const fromElbow = M => new THREE.Vector3().setFromMatrixPosition(M).sub(motion.C); // mm
+  function moveTo(flex, rot) { // also from the panel; settles in frame() when it stops
+    if (logic.active) { say('Leave or withdraw the wire first'); return false; }
+    const err = moveElbow(flex, rot, false); if (err) { say(err); return false; }
+    movedAt = performance.now(); mr.needOut = true; return true; // the arm may land on the rod: pull it out before the next wire
+  }
+  function holdForearm(s) { // grip button down: true = the forearm was near
+    if (!box || taken.out || !s?.source || !s.grip.visible) return false;
+    const M = inModel(s), p = fromElbow(M), u = motion.uf.clone().transformDirection(motion.ulna);
+    if (p.distanceTo(u.multiplyScalar(THREE.MathUtils.clamp(p.dot(u), FORE_FROM, FORE_TO))) > FORE_MM) return false;
+    const err = logic.active ? 'Leave or withdraw the wire first' : elbowStuck();
+    if (err) { say(err); pulse(s, 1, 60); return true; }
+    fore = { s, at: motion.radius.clone().invert().multiply(M), flex: motion.flex, rot: motion.rot }; pulse(s, 0.6, 40); return true;
+  }
+  function moveForearm() {
+    const { s } = fore;
+    if (!s.source || !s.prev[1]) { pulse(s, 0.3, 30); fore = null; motion.settle(); return; }
+    if (!s.grip.visible) return; // controller not seen: wait
+    // the grip was taken at a fixed spot of the radius: find the flexion and rotation that bring this spot to the hand (3 rounds are enough)
+    const M = inModel(s), hand = fromElbow(M), q = new THREE.Quaternion(), deg = 180 / Math.PI;
+    const spot = () => motion.F(fore.flex).multiply(motion.P(fore.rot)).multiply(fore.at);
+    for (let i = 0; i < 3; i++) {
+      const ax = fore.flex >= motion.m.scannedFlexionDeg ? motion.n : motion.n2, a = fromElbow(spot()).projectOnPlane(ax), b = hand.clone().projectOnPlane(ax);
+      if (a.length() > 30 && b.length() > 30) fore.flex -= Math.atan2(a.clone().cross(b).dot(ax), a.dot(b)) * deg;
+      q.setFromRotationMatrix(new THREE.Matrix4().extractRotation(M.clone().multiply(spot().invert()))); // the turn still missing: take its part round the forearm
+      const d = motion.dA.clone().transformDirection(motion.F(fore.flex)), roll = 2 * Math.atan2(q.x * d.x + q.y * d.y + q.z * d.z, q.w);
+      fore.rot += (roll > Math.PI ? roll - 2 * Math.PI : roll < -Math.PI ? roll + 2 * Math.PI : roll) * deg;
+    }
+    if (!moveTo(fore.flex, fore.rot)) { fore = null; return; }
+    const end = Math.abs(motion.flex - fore.flex) > 0.5 || Math.abs(motion.rot - fore.rot) > 0.5;
+    if (end && !fore.end) pulse(s, 0.7, 50); fore.end = end; // end of the movement
+  }
+
   // ---------- view and page controls ----------
   let lastObl = 30;
   const setObl = a => { $('obl').value = a; $('obl').dispatchEvent(new Event('input')); if (a) lastObl = a; };
@@ -277,6 +314,7 @@ export function setupMR(app) {
       return taken.hold ? `Bones in hand, ${x}. To resize: stick up / down, or both grips + hands apart` : `Bones out, ${x}; the wire waits. Grip a bone = hold. Near the arm = back in`;
     }
     if (mr.err) return mr.err;
+    if (fore) return `Elbow ${Math.round(motion.flex)}°, ${rotName(motion.rot)}. Let go of the grip = it stays`;
     if (mr.needOut && !logic.active) return 'Pull the rod out of the skin for the next wire';
     const st = logic.state();
     if (st.key === 'none' && !logic.full) return isAP() ? 'Push the rod in through the front side of the box, into the lateral skin' : 'Push the rod tip through the cloth, into the skin just below it';
@@ -296,8 +334,9 @@ export function setupMR(app) {
     btn(20, 162, 158, 54, () => `Elbow: ${state.side.toUpperCase()}`, changeElbow, { color: '#2d4f80', size: 21 }),
     btn(186, 162, 158, 54, () => `Position: ${isAP() ? 'AP' : 'LAT'}`, changePose, { color: '#2d4f80', size: 21 }),
     btn(352, 162, 188, 54, () => `Wire: ${wireHand.toUpperCase()} hand`, () => setWireHand(otherHand(wireHand)), { color: '#2d4f80', size: 21 }),
-    btn(20, 226, 255, 54, 'Calibrate rods', () => { calHand = wireHand; ft.select(calHand); setPage('rod'); }),
-    btn(285, 226, 255, 54, () => (box ? 'Re-calibrate box' : 'Calibrate box'), openBox),
+    btn(20, 226, 168, 54, 'Calibrate rods', () => { calHand = wireHand; ft.select(calHand); setPage('rod'); }, { size: 21 }),
+    btn(196, 226, 168, 54, () => (box ? 'Re-calibrate box' : 'Calibrate box'), openBox, { size: 20 }),
+    btn(372, 226, 168, 54, 'Move elbow ▸', () => { if (logic.active) say('Leave or withdraw the wire first'); else setPage('move'); }, { size: 21, color: '#2d4f80' }),
     { type: 'slider', x: 30, y: 326, w: 500, h: 28, label: () => `Skin: ${$('skin').value} · ghost ${Math.round(state.ghost * 100)}%`,
       value: () => state.ghost, onChange: x => { state.ghost = x; setSkin('ghost'); } },
     btn(20, 374, 165, 52, 'Ulnar nerve', () => $('nerve').click(), { active: () => $('nerve').checked }),
@@ -309,9 +348,23 @@ export function setupMR(app) {
     btn(372, 532, 168, 50, 'Reset fit', () => { fit = { ...NO_FIT }; save(FIT_KEY[state.pose], fit); placeElbow(); }, { size: 22 }),
     ...[() => `${W()}: trigger = forward · hold ${face(wireHand)[1]} = back · ${face(wireHand)[0]} = leave`,
       () => `${O()}: ${face(otherHand(wireHand))[0]} = shoot · ${face(otherHand(wireHand))[1]} = AP / lateral / oblique`,
-      'stick = oblique angle · grip = skin ghost / full / off', 'Grip at the bone icon (shoulder end) = bones out', 'Rice = soft tissue only. Bone feel comes from', 'the buzz and the wire lock (line stays fixed).']
+      'stick = oblique angle · grip = skin ghost / full / off', 'Grip at the bone icon (shoulder end) = bones out', 'Grip at the forearm or hand = bend / turn it', 'Rice = soft tissue only; bone = buzz + wire lock']
       .map((label, i) => T(20, 594 + i * 28, 520, 28, label)),
     btn(20, 770, 520, 74, 'Exit MR', () => exit(), { size: 34, ...EXIT }),
+  ];
+  // Move page: elbow flexion and forearm rotation (the same movement as holding the forearm)
+  const [fl0, fl1] = motion.m.flexionDeg, [ro0, ro1] = motion.m.rotationDeg;
+  const setBtn = (x, y, w, label, f, r) => btn(x, y, w, 58, label, () => moveTo(f ?? motion.flex, r ?? motion.rot), { size: 22, active: () => (f === null ? Math.round(motion.rot) === r : Math.round(motion.flex) === f) });
+  const movePage = [
+    T(20, 60, 520, 40, 'Move the elbow', { size: 32, weight: 700, color: '#ffffff' }),
+    T(20, 104, 520, 64, () => (mr.msg && performance.now() < mr.msgUntil ? mr.msg : 'The humerus stays still. Or hold the forearm or hand with the grip button and move it.'), { size: 21, wrap: true, color: '#ffe08a' }),
+    { type: 'slider', x: 30, y: 218, w: 500, h: 30, label: () => `Flexion: ${Math.round(motion.flex)}° (0 = straight)`, value: () => (motion.flex - fl0) / (fl1 - fl0), onChange: x => moveTo(Math.round(fl0 + x * (fl1 - fl0)), motion.rot) },
+    ...[0, 30, 90, 130].map((f, i) => setBtn(20 + i * 132, 270, 124, f ? `${f}°` : 'Straight', f, undefined)),
+    { type: 'slider', x: 30, y: 400, w: 500, h: 30, label: () => `Forearm: ${rotName(motion.rot)}`, value: () => (motion.rot - ro0) / (ro1 - ro0), onChange: x => moveTo(motion.flex, Math.round(ro0 + x * (ro1 - ro0))) },
+    ...[['Supination', ro0], ['Mid-prone', 0], ['Pronation', ro1]].map(([t, r], i) => setBtn(20 + i * 176, 452, 168, t, null, r)),
+    T(20, 540, 520, 30, () => `${$('viewname').textContent} · shots ${state.shots}`, { size: 22 }),
+    btn(20, 580, 255, 58, 'Shoot X-ray', () => $('shoot').click()), btn(285, 580, 255, 58, 'AP / lateral / oblique', () => cycleView(), { size: 21 }),
+    btn(20, 770, 255, 74, '◂ Back', () => setPage('main')), btn(285, 770, 255, 74, 'Exit MR', () => exit(), { size: 30, ...EXIT }),
   ];
   // Rod page: the knee-tears calibration steps, for the RIGHT or the LEFT rod
   const cv = () => cal().view(), rec = () => cal().isRecording();
@@ -364,7 +417,7 @@ export function setupMR(app) {
     T(20, 724, 520, 34, () => `Buttons here: use the ${otherHand(wireHand).toUpperCase()} controller, or ${face(wireHand).join(' / ')}`, { size: 21, color: '#8fb0b8' }),
     btn(20, 770, 520, 74, 'Exit MR', () => exit(), { size: 34, ...EXIT }),
   ];
-  const pages = { main, rod: rodPage, tune: tunePage, box: boxPage };
+  const pages = { main, move: movePage, rod: rodPage, tune: tunePage, box: boxPage };
   const panel = new Panel({ width: 0.56, height: 0.86, items: main, title: 'K-wire trainer · MR' });
   const wrist = new Panel({ width: 0.12, height: 0.05, items: [btn(4, 4, 112, 42, 'Exit MR', () => exit(), { size: 22, weight: 700, color: '#a31616' })] });
   wrist.mesh.position.set(0, 0.04, 0.07); wrist.mesh.rotation.x = -1.0; // on the hand without the wire, facing the eyes
@@ -395,7 +448,7 @@ export function setupMR(app) {
     const busy = mr.page === 'box' || (mr.page === 'main' && logic.active) ? wireC() : rec() ? hand(calHand) : null; // this trigger drills / records a corner / stops the recording: no buttons
     for (const s of ctrls) {
       let h = null;
-      if (s.source && s !== busy && !taken.holds(s)) {
+      if (s.source && s !== busy && !taken.holds(s) && fore?.s !== s) {
         s.ctrl.updateMatrixWorld();
         ray.ray.origin.setFromMatrixPosition(s.ctrl.matrixWorld);
         ray.ray.direction.set(0, 0, -1).transformDirection(s.ctrl.matrixWorld);
@@ -423,7 +476,7 @@ export function setupMR(app) {
     return Math.sqrt(best);
   };
   function trackWire(dt, now) {
-    if (taken.out) return; // the bones are not in the arm
+    if (taken.out || motion.dirty) return; // the bones are not in the arm, or the elbow is moving
     const r = rod(); if (!r || !box || mr.page !== 'main') return;
     const R = r.s, back = !!R.source?.gamepad?.buttons[5]?.pressed; let w = logic.active, changed = false;
     if (w?.locked) logic.aim(r.dirM, r.tipM); // the hand no longer moves the wire: only a bending warning
@@ -474,14 +527,14 @@ export function setupMR(app) {
       await renderer.xr.setSession(session);
     } catch (e) { alert('Could not start MR: ' + e.message); }
   }
-  function exit() { renderer.xr.getSession()?.end(); }
+  function exit() { fore = null; motion.settle(); renderer.xr.getSession()?.end(); }
   renderer.xr.addEventListener('sessionstart', () => {
     Object.assign(saved, { cam: camera.position.clone(), camQ: camera.quaternion.clone(), bg: scene.background });
     mr.active = true; mr.frames = 0; mr.msg = ''; scene.background = null; calHand = wireHand; ft.select(wireHand);
     ui.visible = true; loadBox(); setPage(rodReady(wireHand) ? 'main' : 'rod');
   });
   renderer.xr.addEventListener('sessionend', () => {
-    taken.reset(); mr.active = false; setPage('main'); elbow.visible = true;
+    fore = null; motion.settle(); taken.reset(); mr.active = false; setPage('main'); elbow.visible = true;
     camera.position.copy(saved.cam); camera.quaternion.copy(saved.camQ); onTable();
     scene.background = saved.bg; ui.visible = false; boxViz.visible = false;
     dispatchEvent(new Event('resize')); refreshUI();
@@ -498,19 +551,21 @@ export function setupMR(app) {
     ctrls.forEach(readButtons);
     const R = wireC(), L = otherC();
     if (L && wrist.mesh.parent !== L.grip) L.grip.add(wrist.mesh);
-    if (mr.page === 'main') {
+    const main = mr.page === 'main';
+    if (main || mr.page === 'move') {
       if (L) {
         if (L.edge[4]) $('shoot').click();
         if (L.edge[5]) cycleView();
-        if (L.edge[1] && !taken.press(L)) setSkin(SKIN[(SKIN.indexOf($('skin').value) + 1) % 3]);
+        if (L.edge[1] && !(main && taken.press(L)) && !holdForearm(L)) setSkin(SKIN[(SKIN.indexOf($('skin').value) + 1) % 3]);
         const sx = L.source.gamepad?.axes[2] ?? 0;
         if (Math.abs(sx) > 0.6 && !taken.holds(L)) { if (now - (L.stickT || 0) > 300) { L.stickT = now; stepObl(Math.sign(sx)); } } else L.stickT = 0;
       }
-      if (R?.edge[1]) taken.press(R);
-      if (R?.edge[4]) leave(); // B / Y (held) = back: trackWire
+      if (R?.edge[1] && !(main && taken.press(R))) holdForearm(R);
+      if (main && R?.edge[4]) leave(); // B / Y (held) = back: trackWire
     } else if (mr.page === 'box') {
       if (R?.edge[5]) undoCorner(); else if (R?.edge[4]) closeBox('Box calibration cancelled');
     } else if (mr.page === 'rod' && hand(calHand)?.edge[4]) cal().next();
+    if (fore) moveForearm(); else if (motion.dirty && now - movedAt > 200) motion.settle();
     taken.frame(dt, mr.page === 'main' && !!box, ctrls);
     cal().update(now / 1000);
     updateRays();
@@ -520,6 +575,6 @@ export function setupMR(app) {
     panel.draw(); // redraws only when something shown has changed
   }
 
-  return { get active() { return mr.active; }, frame, start, exit, sideChanged: () => { taken.reset(); setWireHand(handFor(state.side)); },
-    poseChanged: () => { taken.reset(); fit = loadFit(); if (mr.active) { placeElbow(); placeUI(); } }, debug: { mr, taken, ctrls, cals, rods, ft, panel, pages, wrist, setPage, get wireHand() { return wireHand; }, get calHand() { return calHand; }, get box() { return box; }, fit: () => fit, topMm, backMm, medMm } };
+  return { get active() { return mr.active; }, frame, start, exit, sideChanged: () => { fore = null; taken.reset(); setWireHand(handFor(state.side)); },
+    poseChanged: () => { fore = null; taken.reset(); fit = loadFit(); if (mr.active) { placeElbow(); placeUI(); } }, debug: { mr, taken, get fore() { return fore; }, ctrls, cals, rods, ft, panel, pages, wrist, setPage, get wireHand() { return wireHand; }, get calHand() { return calHand; }, get box() { return box; }, fit: () => fit, topMm, backMm, medMm } };
 }

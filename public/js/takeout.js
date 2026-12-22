@@ -59,8 +59,8 @@ export class TakeOut {
     this.group.updateWorldMatrix(true, false);
     const M = this.group.matrixWorld, q = p.clone().applyMatrix4(M.clone().invert()), best = { point: null, distance: Infinity };
     for (const m of this.bones.meshes) {
-      const h = m.geometry.boundsTree.closestPointToPoint(q, { point: new THREE.Vector3() }, 0, best.distance);
-      if (h && h.distance < best.distance) { best.point = h.point.clone(); best.distance = h.distance; }
+      const h = m.geometry.boundsTree.closestPointToPoint(q.clone().applyMatrix4(m.matrixWorld.clone().invert()), { point: new THREE.Vector3() }, 0, best.distance);
+      if (h && h.distance < best.distance) { best.point = h.point.clone().applyMatrix4(m.matrixWorld); best.distance = h.distance; }
     }
     return { point: best.point.applyMatrix4(M), d: best.distance * 0.001 * this.size };
   }

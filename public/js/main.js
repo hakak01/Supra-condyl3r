@@ -9,6 +9,7 @@ import { viewGeom, viewLabel, viewFrame, poseElbow, poseAxes } from './carm.js';
 import { RayModel, WireLogic, MAX_WIRES } from './wire.js';
 import { setupMR } from './xrmode.js';
 import { CArmModel, makeRoom } from './theatre.js';
+import { ElbowMotion, START } from './motion.js';
 
 const MODELS = 'models/elbow/';
 const VOL = 'volume/';
@@ -56,33 +57,29 @@ const bonesG = new THREE.Group(); mm.add(bonesG); // bones, nerve and the wires 
 
 async function main() {
   const [rig, hdr, sc] = await Promise.all([MODELS + 'rig.json', VOL + 'elbow.json', MODELS + 'scoring.json'].map(f => fetch(f).then(r => r.json())));
-  const NERVE = sc.nerveFile.replace('.glb', ''); // ulnar nerve bent to 130 deg (tools/prep_phase3.py)
+  const NERVE = 'ulnar_nerve'; // as scanned; motion.js bends it with the elbow
   const loader = new GLTFLoader();
   const bone = new THREE.MeshStandardMaterial({ color: 0xe8dcc0, roughness: 0.6 });
   const skinMat = new THREE.MeshStandardMaterial({ color: 0xe8b8a0, roughness: 0.7, transparent: true, opacity: 0.25, depthWrite: false });
-  const fa = rig.flexionAxis;
-  const p = new THREE.Vector3().fromArray(fa.point), ax = new THREE.Vector3().fromArray(fa.direction).normalize();
-  const toSkinPose = new THREE.Matrix4().makeTranslation(p.x, p.y, p.z)
-    .multiply(new THREE.Matrix4().makeRotationAxis(ax, THREE.MathUtils.degToRad(rig.forearmRotationToSkinPoseDeg)))
-    .multiply(new THREE.Matrix4().makeTranslation(-p.x, -p.y, -p.z));
   const nerveMat = new THREE.MeshStandardMaterial({ color: 0xf2d230, roughness: 0.5 });
   const parts = ['humerus_proximal', 'humerus_distal', 'ulna', 'radius', 'skin', NERVE];
-  const [vol, ...glbs] = await Promise.all([
-    fetch(VOL + hdr.file).then(r => r.arrayBuffer()).then(gunzip),
+  const getGz = url => fetch(url).then(r => { if (!r.ok) throw new Error(`${url}: ${r.status}`); return r.arrayBuffer(); }).then(gunzip);
+  const [softMaps, volH, volU, volR, ...glbs] = await Promise.all([
+    ...[hdr.soft, hdr.bones.humerus, hdr.bones.ulna, hdr.bones.radius].map(x => getGz(VOL + x.file)),
     ...parts.map(n => loader.loadAsync(MODELS + n + '.glb')),
   ]);
   const meshes = {};
   glbs.forEach((g, i) => {
     const n = parts[i];
-    g.scene.traverse(o => {
+    g.scene.updateMatrixWorld(true);
+    g.scene.traverse(o => { // one mesh per file, its geometry in the mm model frame (also used by the wire logic)
       if (!o.isMesh) return;
       if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
-      o.material = n === 'skin' ? skinMat : n === NERVE ? nerveMat : bone;
-      if (n === 'skin') o.renderOrder = 1;
+      o.geometry.applyMatrix4(o.matrixWorld);
+      meshes[n] = new THREE.Mesh(o.geometry, n === 'skin' ? skinMat : n === NERVE ? nerveMat : bone);
     });
-    if (rig.forearmParts.includes(n)) g.scene.applyMatrix4(toSkinPose); // scanned pose -> 130 deg (as the volume)
-    (n === 'skin' ? mm : bonesG).add(g.scene);
-    meshes[n] = g.scene;
+    if (n === 'skin') meshes[n].renderOrder = 1;
+    (n === 'skin' ? mm : bonesG).add(meshes[n]);
   });
   meshes[NERVE].visible = false; // teaching only (checkbox)
 
@@ -101,9 +98,10 @@ async function main() {
   const room = new THREE.Group(); scene.add(room);
   onTable(true, true);
   const bAP = skinBox().expandByPoint(V3(-0.3, 1, -0.12)).expandByPoint(V3(0, 1, 0.12)); // wider; its foot is clear of the intensifier
-  const roomAP = makeRoom(bAP, 0.2);
+  const DISTAL = 0.32; // the table carries the straight arm too: hand up to 28 cm from the elbow
+  const roomAP = makeRoom(bAP.expandByPoint(V3(DISTAL, 1, 0)), DISTAL);
   onTable(false, false);
-  const roomLat = makeRoom(skinBox(), 0.2);
+  const roomLat = makeRoom(skinBox().expandByPoint(V3(DISTAL, 1, -0.06)), DISTAL, 0.041, 0.976); // full pronation: the thumb reaches 77 mm below the elbow
   room.add(roomLat, roomAP);
   const carmModel = new CArmModel(); // turns about the humerus with the view (AP / oblique / lateral)
   scene.add(carmModel.root);
@@ -111,7 +109,7 @@ async function main() {
   renderer.xr.addEventListener('sessionend', () => { room.visible = true; });
 
   // ---------- C-arm ----------
-  const drr = new DRR(renderer, vol, hdr);
+  const drr = new DRR(renderer, hdr, { humerus: volH, ulna: volU, radius: volR });
   const monitor = new Monitor(drr.canvases);
   scene.add(monitor.root);
   $('live').appendChild(drr.canvases.live);
@@ -124,16 +122,11 @@ async function main() {
 
   // ---------- K-wires (phase 3): logic in mm, model frame ----------
   mm.updateMatrixWorld(true);
-  const mmGeo = n => { // geometry of a loaded part baked into the mm model frame (forearm already in the 130 deg pose)
-    const inv = mm.matrixWorld.clone().invert(), gs = [];
-    meshes[n].traverse(o => { if (o.isMesh) gs.push(o.geometry.clone().applyMatrix4(inv.clone().multiply(o.matrixWorld))); });
-    return gs[0];
-  };
+  const mmGeo = n => meshes[n].geometry;
   const bonesRM = new RayModel(['humerus_proximal', 'humerus_distal', 'ulna', 'radius'].map(name => ({ name, geometry: mmGeo(name) })));
   const skinRM = new RayModel([{ name: 'skin', geometry: mmGeo('skin') }]);
   const nerveGeo = mmGeo(NERVE), npos = nerveGeo.attributes.position;
-  const nerveVerts = new Float32Array(npos.count * 3);
-  for (let i = 0; i < npos.count; i++) nerveVerts.set([npos.getX(i), npos.getY(i), npos.getZ(i)], 3 * i);
+  const nerveVerts = npos.array; // follows the elbow
   const logic = new WireLogic(bonesRM, skinRM);
   const fp = rig.fracturePlane;
   const ctx = {
@@ -141,6 +134,37 @@ async function main() {
     lat: new THREE.Vector3().fromArray(sc.fractureSection.axis).normalize(), sec: sc.fractureSection, widthMm: rig.fractureWidthMm,
     iso: new THREE.Vector3().fromArray(hdr.isocentreMm), nerve: new RayModel([{ name: 'nerve', geometry: nerveGeo }]), nerveVerts,
   };
+  // ---------- elbow movement (motion.js): flexion, pronation / supination ----------
+  const softSize = hdr.soft.dims[0] * hdr.soft.dims[1] * hdr.soft.dims[2];
+  for (const n of rig.forearmParts) meshes[n].matrixAutoUpdate = false;
+  const motion = new ElbowMotion({ rig, skin: mmGeo('skin'), nerve: nerveGeo,
+    onMove() {
+      const now = { ulna: this.ulna, radius: this.radius };
+      for (const n of rig.forearmParts) { meshes[n].matrix.copy(now[n]); meshes[n].updateMatrixWorld(true); bonesRM.move(n, now[n]); }
+    },
+    onSettle: () => poseXray() });
+  const box130 = motion.F(rig.skinFlexionDeg).invert(); // the forearm boxes of the X-ray were made at 130 deg
+  const poseXray = () => drr.setPose(motion.ulna.clone().multiply(box130), motion.radius.clone().multiply(box130), motion.soft(softMaps, softSize));
+  poseXray();
+  /** why the elbow cannot move now, or '' */
+  function elbowStuck() {
+    if (!motion.ready) return 'The elbow can move in a moment: still loading';
+    if (logic.active && logic.active.depth === 0) logic.withdraw(); // only an entry point on the skin
+    if (logic.active) return 'Leave or withdraw the wire first, then move the elbow';
+    const w = logic.wires.findIndex(x => x.iv.some(i => rig.forearmParts.includes(i.part) && i.t0 < x.depth));
+    return w < 0 ? '' : `Wire W${w + 1} goes into the ulna or radius: the elbow cannot move. Withdraw it first`;
+  }
+  /** move the elbow (degrees; rotation + = pronation). done = the movement has stopped. Returns why not, or '' */
+  function moveElbow(flex, rot, done = true) {
+    const err = elbowStuck();
+    if (!err) { motion.set(flex, rot); if (done) motion.settle(); }
+    showElbow(); refreshUI(err); return err;
+  }
+  const rotName = r => (Math.round(r) === 0 ? 'mid-prone' : `${Math.abs(Math.round(r))}° ${r > 0 ? 'pronation' : 'supination'}`);
+  function showElbow() {
+    $('flex').value = motion.flex; $('rot').value = motion.rot;
+    $('flexv').textContent = Math.round(motion.flex) + '°'; $('rotv').textContent = rotName(motion.rot);
+  }
   const sideOf = w => (w.entry.clone().sub(ctx.iso).dot(ctx.lat) >= 0 ? 'lateral' : 'medial');
 
   // slider angles = wire angle to the humeral shaft as seen on the AP image (+ medial) and on the lateral image (+ posterior)
@@ -207,6 +231,7 @@ async function main() {
   }
   function shoot() {
     if (drr.busy) return;
+    motion.settle();
     state.shots++;
     $('shots').textContent = state.shots;
     $('busy').textContent = '☢';
@@ -237,6 +262,11 @@ async function main() {
   };
   $('wired').onchange = e => { state.wireMm = +e.target.value; if (logic.active && !logic.active.locked) logic.active.diam = state.wireMm; refreshUI(); };
   $('nerve').onchange = e => { meshes[NERVE].visible = e.target.checked; };
+  // elbow: the sliders move it live; letting go = done
+  for (const id of ['flex', 'rot']) {
+    $(id).oninput = () => moveElbow(+$('flex').value, +$('rot').value, false);
+    $(id).onchange = () => motion.settle();
+  }
   // wire controls
   const onAngle = () => { state.apAng = +$('apang').value; state.latAng = +$('latang').value; logic.aim(sliderDir()); refreshUI(); };
   $('apang').oninput = onAngle; $('latang').oninput = onAngle;
@@ -260,6 +290,7 @@ async function main() {
   $('again').onclick = () => { if (!logic.all().length || confirm('Start again? The wires will be removed.')) newCase(); };
   function newCase() {
     logic.wires = []; logic.active = null; logic.passes = 0; logic.bending = null;
+    motion.set(START.flex, START.rot); motion.settle(); showElbow();
     state.shots = 0; $('shots').textContent = 0; refreshUI();
     drr.clear(); monitor.imageUpdated(); $('busy').textContent = '';
   }
@@ -306,11 +337,13 @@ async function main() {
   tune('gamma', v => { drr.params.gamma = v; });
   setSliders(sliderDir()); refreshUI(); setView(0);
   if (innerWidth < 600) $('more').open = false; // phone: leave room to tap the arm
-  const mr = setupMR({ renderer, scene, camera, elbow, mm, bonesG, bonesRM, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $,
+  const mr = setupMR({ renderer, scene, camera, elbow, mm, bonesG, bonesRM, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $, motion, moveElbow, elbowStuck, rotName,
     setSide, setPose, onTable: () => { onTable(isRight(), isAP()); mirrorView(); } });
   showSide();
-  if (location.search.includes('debug')) window.trainer = { logic, ctx, camera, mm, rig, state, sliderDir, mr }; // for automated tests
+  if (location.search.includes('debug')) window.trainer = { logic, ctx, camera, mm, rig, state, sliderDir, mr, motion, moveElbow, meshes, bonesRM, skinRM, drr }; // for automated tests
   $('loading').remove();
+  getGz(MODELS + rig.motion.skins.file).then(b => { motion.addSkins(b); $('flex').disabled = $('rot').disabled = false; }) // the other elbow positions
+    .catch(e => { $('flexv').textContent = 'not loaded'; console.error(e); });
 
   const clock = new THREE.Clock();
   let shownA = angle(); // C-arm swings to the chosen view (120 deg/s)

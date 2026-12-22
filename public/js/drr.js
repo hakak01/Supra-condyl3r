@@ -1,5 +1,6 @@
 // Simulated C-arm image (DRR). Adapted from hakak01/hip-fracture-vr js/drr.js.
-// GPU ray-march through the 8-bit density volume (Beer-Lambert: I = exp(-sum mu*dl)),
+// GPU ray-march (Beer-Lambert: I = exp(-sum mu*dl)) through 8-bit density boxes, one per moving part (humerus, ulna, radius),
+// inside a soft-tissue depth map (mm below the skin); the densest one counts at each point. setPose() moves the forearm (motion.js).
 // K-wires added analytically as dense steel cylinders, then C-arm style image processing on the CPU.
 // All positions are in the ELBOW frame (rig.json model frame, metres).
 import * as THREE from 'three';
@@ -18,7 +19,13 @@ const vertexShader = /* glsl */`
 const fragmentShader = /* glsl */`
   precision highp float;
   precision highp sampler3D;
-  uniform sampler3D uVol;   // r: Hounsfield-coded, HU = r*3060 - 1000 (as in hakak01/hip-fracture-vr)
+  uniform sampler3D uSoft;  // depth below the skin: (r*2 - 1) * uSoftR (m)
+  uniform float uSoftR;
+  uniform float uFat;       // fat layer under the skin (m); muscle inside
+  uniform sampler3D uBone0, uBone1, uBone2; // humerus, ulna, radius. r: Hounsfield-coded, HU = r*3060 - 1000 (as in hakak01/hip-fracture-vr)
+  uniform vec3 uBCorner[3];
+  uniform vec3 uBSize[3];
+  uniform mat4 uBInv[3];    // elbow frame -> the pose in which the box was made
   uniform vec3 uCorner;
   uniform vec3 uSize;
   uniform vec3 uSrc;
@@ -80,6 +87,18 @@ const fragmentShader = /* glsl */`
     return uMuW * max(0.0, 1.0 + g * hu / 1000.0);
   }
 
+  vec3 inBox(int k, vec3 p) { return ((uBInv[k] * vec4(p, 1.0)).xyz - uBCorner[k]) / uBSize[k]; }
+  bool inside(vec3 q) { return all(greaterThan(q, vec3(0.0))) && all(lessThan(q, vec3(1.0))); }
+  float depth(vec3 p) { return (texture(uSoft, (p - uCorner) / uSize).r * 2.0 - 1.0) * uSoftR; } // below the skin (m), - = in the air
+  // Hounsfield-coded value of the body at p, depth d (0 = air)
+  float body(vec3 p, float d) {
+    float v = smoothstep(-0.0003, 0.0003, d) * mix(900.0, 1040.0, smoothstep(uFat - 0.0003, uFat + 0.0003, d)) / 3060.0;
+    vec3 q = inBox(0, p); if (inside(q)) v = max(v, texture(uBone0, q).r);
+    q = inBox(1, p); if (inside(q)) v = max(v, texture(uBone1, q).r);
+    q = inBox(2, p); if (inside(q)) v = max(v, texture(uBone2, q).r);
+    return v;
+  }
+
   void main() {
     vec3 D = uDetC + (vUv.x * 2.0 - 1.0) * uDetU + (vUv.y * 2.0 - 1.0) * uDetV;
     vec3 dir = D - uSrc;
@@ -96,7 +115,10 @@ const fragmentShader = /* glsl */`
       float t = ta + uStep * fract(sin(dot(vUv, vec2(12.9898, 78.233))) * 43758.5453);
       for (int i = 0; i < 1600; i++) {
         if (t >= tb) break;
-        L += muOf(texture(uVol, (uSrc + dir * t - uCorner) / uSize).r) * uStep;
+        vec3 p = uSrc + dir * t;
+        float d = depth(p);
+        if (d < -0.001) { t += max(uStep, -0.8 * d); continue; } // nothing in the air: jump to the skin
+        L += muOf(body(p, d)) * uStep;
         t += uStep;
       }
     }
@@ -134,21 +156,28 @@ function boxBlur(src, dst, tmp, w, h, r) {
 }
 
 export class DRR {
-  /** volume: Uint8Array (x fastest), hdr: public/volume/elbow.json */
-  constructor(renderer, volume, hdr) {
+  /** hdr: public/volume/elbow.json; bones: { humerus, ulna, radius } Uint8Arrays (x fastest) */
+  constructor(renderer, hdr, bones) {
     this.renderer = renderer;
-    const [nx, ny, nz] = hdr.dims;
-    const sp = hdr.spacingMm / 1000;
-    const vol = new THREE.Data3DTexture(volume, nx, ny, nz);
-    vol.format = THREE.RedFormat;
-    vol.type = THREE.UnsignedByteType;
-    vol.minFilter = vol.magFilter = THREE.LinearFilter;
-    vol.unpackAlignment = 1;
-    vol.needsUpdate = true;
+    const sp = hdr.spacingMm / 1000, so = hdr.soft, B = ['humerus', 'ulna', 'radius'].map(k => hdr.bones[k]);
+    const tex = (data, dims) => {
+      const vol = new THREE.Data3DTexture(data, ...dims);
+      vol.format = THREE.RedFormat;
+      vol.type = THREE.UnsignedByteType;
+      vol.minFilter = vol.magFilter = THREE.LinearFilter;
+      vol.unpackAlignment = 1;
+      vol.needsUpdate = true;
+      return vol;
+    };
+    const size = (dims, mm) => new THREE.Vector3(...dims).multiplyScalar(mm / 1000), corner = o => new THREE.Vector3().fromArray(o).multiplyScalar(0.001);
     this.uniforms = {
-      uVol: { value: vol },
-      uCorner: { value: new THREE.Vector3().fromArray(hdr.originMm).multiplyScalar(0.001) },
-      uSize: { value: new THREE.Vector3(nx * sp, ny * sp, nz * sp) },
+      uSoft: { value: tex(new Uint8Array(so.dims[0] * so.dims[1] * so.dims[2]), so.dims) },
+      uSoftR: { value: so.rangeMm / 1000 }, uFat: { value: so.fatMm / 1000 },
+      uCorner: { value: corner(so.originMm) },
+      uSize: { value: size(so.dims, so.spacingMm) },
+      uBone0: { value: tex(bones.humerus, B[0].dims) }, uBone1: { value: tex(bones.ulna, B[1].dims) }, uBone2: { value: tex(bones.radius, B[2].dims) },
+      uBCorner: { value: B.map(b => corner(b.originMm)) }, uBSize: { value: B.map(b => size(b.dims, hdr.spacingMm)) },
+      uBInv: { value: B.map(() => new THREE.Matrix4()) },
       uSrc: { value: new THREE.Vector3() },
       uDetC: { value: new THREE.Vector3() },
       uDetU: { value: new THREE.Vector3() },
@@ -202,6 +231,13 @@ export class DRR {
     this.invert = false;
     this.sideLetter = 'L';
     this.onImage = null; // callback()
+  }
+
+  /** where the forearm is: ulna, radius = Matrix4 (mm) from the pose of their boxes to now; soft = soft-tissue depth map (Uint8Array) */
+  setPose(ulna, radius, soft) {
+    const u = this.uniforms;
+    [ulna, radius].forEach((M, i) => { const m = u.uBInv.value[i + 1].copy(M).invert(), e = m.elements; e[12] /= 1000; e[13] /= 1000; e[14] /= 1000; });
+    u.uSoft.value.image.data.set(soft); u.uSoft.value.needsUpdate = true;
   }
 
   /** Start a shot. geom = {src, det, U, V} (Vector3, elbow frame, m); wires = [{a, b, r}] (m); info for the overlay. */

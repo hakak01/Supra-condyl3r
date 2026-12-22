@@ -1,18 +1,5 @@
 {
- "file": "elbow.raw.gz",
- "dims": [
-  176,
-  370,
-  320
- ],
  "order": "x fastest, then y, then z",
- "spacingMm": 0.5,
- "originMm": [
-  -22.0,
-  -80.0,
-  20.0
- ],
- "originIs": "corner of voxel 0 (model frame of rig.json, mm)",
  "encoding": "HU = v*12 - 1000",
  "huTissue": {
   "fat": -100,
@@ -21,8 +8,6 @@
   "cancellous": 250,
   "cortex": 1200
  },
- "pose": "bones at 130 deg flexion (ulna+radius rotated -59.55 deg about rig.flexionAxis)",
- "note": "humeral and forearm shafts extended straight beyond the scanned bone; soft tissue = skin.glb + arm/forearm cylinders",
  "isocentreMm": [
   22.3,
   60.8,
@@ -32,5 +17,82 @@
   0.0507,
   -0.1007,
   0.9936
- ]
+ ],
+ "spacingMm": 0.5,
+ "bones": {
+  "humerus": {
+   "file": "humerus.raw.gz",
+   "dims": [
+    89,
+    69,
+    230
+   ],
+   "originMm": [
+    0.0,
+    38.5,
+    65.0
+   ]
+  },
+  "ulna": {
+   "file": "ulna.raw.gz",
+   "dims": [
+    85,
+    254,
+    215
+   ],
+   "originMm": [
+    -17.5,
+    -75.0,
+    54.5
+   ]
+  },
+  "radius": {
+   "file": "radius.raw.gz",
+   "dims": [
+    99,
+    223,
+    207
+   ],
+   "originMm": [
+    -11.0,
+    -64.5,
+    75.5
+   ]
+  }
+ },
+ "soft": {
+  "file": "soft.raw.gz",
+  "dims": [
+   41,
+   72,
+   63
+  ],
+  "originMm": [
+   -34,
+   -101,
+   -1
+  ],
+  "spacingMm": 3.0,
+  "rangeMm": 16.0,
+  "flexionDeg": [
+   0,
+   10,
+   20,
+   30,
+   40,
+   50,
+   60,
+   70,
+   80,
+   90,
+   100,
+   110,
+   120,
+   130,
+   140
+  ],
+  "fatMm": 3.5
+ },
+ "pose": "ulna and radius boxes: 130 deg flexion, mid-prone (js/motion.js moves them)",
+ "note": "made by tools/build_poses.py. originMm = corner of voxel 0 (model frame of rig.json). soft: depth below the skin, 0..255 = -range..+range mm, one map per flexion"
 }

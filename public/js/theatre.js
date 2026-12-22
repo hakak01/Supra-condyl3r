@@ -11,15 +11,17 @@ const part = (geo, m, parent, x = 0, y = 0, z = 0) => { const o = new THREE.Mesh
 const alongX = geo => geo.rotateZ(-Math.PI / 2); // cylinder axis y -> x
 const alongZ = geo => geo.rotateX(Math.PI / 2);  // cylinder axis y -> z
 
-/** floor + side table under the limb. b = Box3 of the skin in world metres (humerus along x, lateral up); distalX = keep clear of the C */
-export function makeRoom(b, distalX) {
+/** floor + side table under the limb. b = Box3 of the skin in world metres (humerus along x, lateral up); distalX = keep clear of the C;
+ *  under = the table is this much lower (m), so that the hand can turn above it; the upper arm then lies on a pad up to world height padTop */
+export function makeRoom(b, distalX, under = 0, padTop = 0) {
   const g = new THREE.Group();
   const floor = part(new THREE.CircleGeometry(3, 48).rotateX(-Math.PI / 2), mat(0x3a4148, 1), g);
   floor.renderOrder = -1;
   const x0 = b.min.x - 0.04, x1 = Math.min(b.max.x + 0.05, distalX), z0 = b.min.z - 0.05, z1 = b.max.z + 0.05;
-  const top = b.min.y, cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, L = x1 - x0, W = z1 - z0;
+  const top = b.min.y - under, cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, L = x1 - x0, W = z1 - z0;
   part(new THREE.BoxGeometry(L, 0.012, W), PAD, g, cx, top - 0.006, cz);               // gel pad (the skin rests on it)
   part(new THREE.BoxGeometry(L + 0.012, 0.018, W + 0.012), DARK, g, cx, top - 0.021, cz); // radiolucent carbon board
+  if (under) part(new THREE.BoxGeometry(-0.03 - x0, padTop - top, 0.11), mat(0x5b7d92, 0.9), g, (x0 - 0.03) / 2, (top + padTop) / 2, 0); // pad under the upper arm
   const lx = x0 + 0.08, h = top - 0.03;                                                  // one pedestal at the proximal end
   part(new THREE.BoxGeometry(0.07, h, 0.07), GREY, g, lx, h / 2, cz);
   part(new THREE.BoxGeometry(0.12, 0.03, 0.16), GREY, g, lx, h - 0.015, cz);

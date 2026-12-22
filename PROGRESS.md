@@ -114,3 +114,14 @@ Small box: the menu stands a little further out, clear of the icon.
 Test: Quest emulator, left / right elbow x lateral / AP, 19 checks each: pass. Web page (desktop, phone size): works as before; bones out is not on the web page. Picture: docs/bones_out.png.
 Not tested on the real headset. Problem: when enlarged, small steps show where the made-up long parts of humerus, radius and ulna join the scanned bone (tools/build_skin.py); they are not fractures.
 Next: owner tests the reach (9 cm at the icon, 5 cm at a bone) and says if the joins should be smoothed.
+
+## Elbow movement (owner request)
+Done: the elbow bends and straightens (0-140 deg), the forearm supinates and pronates (80 / 80). Bones, skin, hand, ulnar nerve, wire logic and X-ray all follow. Start = 130 deg, mid-prone, as before.
+Web page: two sliders in More settings. MR: hold the forearm or hand with the grip button and move it, or the new "Move elbow" page. Start again / other elbow = back to 130 deg.
+Wires left in the humerus stay. Elbow locked (reason shown) while a wire is on the rod or goes into the ulna / radius.
+New: js/motion.js, tools/build_poses.py (axes and sources written there), skin_poses.bin.gz, volume/{humerus,ulna,radius,soft}.raw.gz (elbow.raw.gz removed). After prep_mesh.py or build_skin.py: run build_poses.py rig, skins (~8 min), volume, pack.
+Straight elbow: valgus set to a normal child's value (about 10-12 deg), because the scan was bent and cannot show it. Do not judge the carrying angle of this case from it.
+Table: longer, 4 cm lower in the lateral position with a pad under the upper arm, so the straight arm and the turned hand fit.
+Test: bones inside the skin in 55 poses; 130 deg X-ray bones and 300 test wire lines as before; web page 10 checks; Quest emulator 13 checks x 4 (left / right, lateral / AP); bones-out test: pass. X-ray a little faster than before. Picture: docs/elbow_movement.png.
+Not tested on the real headset. Limits: a real unpinned fracture could slip when straightened, here it stays reduced; olecranon tip sinks up to 3 mm into the fossa from 0 to 15 deg (fossa too shallow in the scan); X-ray soft tissue does not twist with the forearm.
+Next: owner tests holding the forearm in the headset (9 cm reach) and says if loss of reduction without wires is wanted.

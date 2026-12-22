@@ -13,7 +13,8 @@ The scanned bones are short (~9 cm each side of the elbow), so the humeral and f
 straight (their own cross-section 4 mm before the cut end) until they leave the C-arm field.
 The reduced fracture shows as a faint lucent line (no false cortex on the fracture surfaces).
 Output: public/volume/elbow.raw.gz (x fastest, then y, then z) + public/volume/elbow.json
-Run: python3 tools/build_volume.py
+Run: python3 tools/build_volume.py, then ALWAYS tools/build_poses.py volume and pack: the app now uses one box per moving bone
+(elbow movement); elbow.raw.gz itself is no longer loaded and not kept in git.
 """
 import os, json, gzip
 import numpy as np, trimesh

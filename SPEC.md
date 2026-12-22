@@ -3,8 +3,8 @@
 ## 0. Scope of version 1
 - ONE case: Gartland III posteromedial (extension type), already reduced. Left elbow (the scan) or right elbow (the same model mirrored) (owner request).
 - Task: closed lateral-entry pinning under simulated C-arm. Medial pin allowed but flagged for ulnar nerve risk.
-- Elbow fixed in hyperflexion (default 130°, adjustable 90–140° in settings). Forearm rotation (pronation): NOT in v1.
-- Out of scope for v1: reduction manoeuvres, other Gartland types, flexion type, vessels other than as listed, forearm rotation.
+- Elbow starts in hyperflexion (130°), forearm mid-prone. It can be moved (owner request): flexion 0° (straight) to 140°, forearm 80° supination to 80° pronation. The humerus stays still and the fracture stays reduced.
+- Out of scope for v1: reduction manoeuvres, other Gartland types, flexion type, vessels other than as listed, loss of reduction when the elbow is moved.
 
 ## 1. Phase 1 — Mesh preparation (tools/prep_mesh.py)
 Input: source/supracondylar_model.stl (mm, 525k triangles).
@@ -29,6 +29,7 @@ Steps:
 
 ## 2. Phase 2 — Simulated C-arm (DRR)
 - tools/build_volume.py: from the bone meshes (in the 130° pose) build a density volume, 0.5 mm voxels, cropped to the elbow, 8-bit. Cortex = outer ~1.0 mm shell (high density), cancellous inside (lower), soft tissue from skin.glb (low). Store as compressed raw + JSON header in public/volume/.
+- Elbow movement: tools/build_poses.py makes one density box per moving part (humerus, ulna, radius) and a soft-tissue depth map per 10° of flexion; the X-ray always shows the elbow as it lies (js/motion.js, js/drr.js). Straight elbow: about 10–12° valgus (normal child: mean 12° and 15°, Hasegawa 2017).
 - Browser: GPU ray-march in a WebGL2 3D texture, Beer-Lambert: I = exp(−Σ μ·dl). K-wires added analytically as very dense cylinders (diameter from settings).
 - Image made ONLY when "shoot" is pressed (like the foot pedal), 512×512, not every frame. Count shots (radiation score).
 - Default display like a C-arm: bone dark, metal black, soft tissue light; "invert" toggle. Round image with a black circular mask, slight noise and edge blur.
@@ -37,7 +38,7 @@ Steps:
 - Tuning: owner may put real paediatric C-arm images in docs/private/ (not in git). Match contrast by eye; do not copy them into the app.
 
 ## 3. Phase 3 — Wire logic + scoring (test on phone/desktop first, no headset)
-Test mode (non-XR): tap an entry point on the skin, then two sliders (direction angles) and "drill" / "back" buttons that move the wire in / out in 1 mm steps. Shows the same C-arm. "Start again" button = new case (wires, X-rays and counters cleared).
+Test mode (non-XR): tap an entry point on the skin, then two sliders (direction angles) and "drill" / "back" buttons that move the wire in / out in 1 mm steps. Shows the same C-arm. Two more sliders (More settings) move the elbow: flexion and forearm rotation. "Start again" button = new case (wires, X-rays and counters cleared).
 
 Wire behaviour:
 - K-wire diameter: 1.6 mm default; 2.0 mm option (BOAST recommends 2 mm).
@@ -47,6 +48,7 @@ Wire behaviour:
 - "Back" (held) moves the wire backwards along its line (owner request). Out of the near cortex = free again, counts as a pass; held on to the skin = wire removed (in MR).
 - "Leave wire" keeps it in place; "Withdraw" (web page) removes it fully (counts as a pass if it was locked in bone).
 - Max 4 wires.
+- The elbow can move with wires left in the humerus. It cannot move while a wire is on the rod, or when a wire goes into the ulna or radius: the reason is shown.
 
 Score panel: SWITCHED OFF for now, may come back later (owner request). Code kept in public/js/score.js, not loaded. Items, each with a one-line reason:
 1. Number of wires: 3 lateral-entry wires recommended for type III. [Sankar 2007; JBJS EST 2018]
@@ -70,7 +72,8 @@ Score panel: SWITCHED OFF for now, may come back later (owner request). Code kep
 - Position option (owner request, web page and MR): "Lateral side up" (above, default) or "AP": front of the elbow to the ceiling, as in theatre. In AP the arm lies half-way down INSIDE the box (owner request), its lateral skin 20 mm behind the front side, lateral side towards the trainee, proximal = right end for a left elbow, left end for a right elbow. The wire goes in through the front side of the box, so the real box needs a cloth-covered opening there. Own fit nudges. Wires, X-rays and score do not change with the position.
 - The skin can be shown, faded (slider) or hidden to see bones, wires and the ulnar nerve.
 - Bones out (owner request, MR only): a bone icon floats near the shoulder end of the humerus, above the cloth. Hand at the icon + grip (either hand) = the bones, with every wire that is in bone, come out in the hand; skin and box stay. Move and turn freely; size 1x to 4x with the holding hand's thumbstick up / down, or with both grips and the hands apart. Let go = they stay there. Grip near the icon or any bone = hold again. Brought near their old place = they go back by themselves, real size. While they are out the wire waits; X-rays still show the arm as in the box.
-- Controls: wire hand: trigger = forward; B (left hand: Y) held = backward, to the end = wire out; A (X) = leave wire. Other hand: X (A) = shoot C-arm; Y (B) = switch view (AP / lateral / oblique); thumbstick = oblique angle; grip = show/hide skin (at the bone icon or at a bone that is out: hold the bones).
+- Move the elbow (owner request): hold the forearm or hand with the grip button (either hand, within 9 cm) and bend or turn it; or the "Move elbow" page (sliders, Straight / 30° / 90° / 130°, Supination / Mid-prone / Pronation).
+- Controls: wire hand: trigger = forward; B (left hand: Y) held = backward, to the end = wire out; A (X) = leave wire. Other hand: X (A) = shoot C-arm; Y (B) = switch view (AP / lateral / oblique); thumbstick = oblique angle; grip = show/hide skin (at the bone icon or at a bone that is out: hold the bones; at the forearm or hand: move the elbow).
 - Haptics on the wire hand: short pulse at skin entry, stronger pulse at cortex contact, steady buzz while drilling, sharp pulse at far-cortex exit, warning buzz near the ulnar nerve.
 - Rice gives soft-tissue resistance only; bone feel comes from haptics and the wire lock. State this in the help panel.
 

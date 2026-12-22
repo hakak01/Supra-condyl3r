@@ -50,6 +50,10 @@
     <details id="more" open><summary>More settings</summary>
     <label>Elbow <select id="side"><option value="left">Left</option><option value="right">Right</option></select></label>
     <label>Position <select id="pose"><option value="lat">Lateral side up</option><option value="ap">AP: front to the ceiling</option></select></label>
+    <label>Elbow flexion <b id="flexv">130°</b> <small>(0° = straight)</small>
+      <input id="flex" type="range" min="0" max="140" step="1" value="130" disabled></label>
+    <label>Forearm <b id="rotv">mid-prone</b> <small>(◂ sup. · pron. ▸)</small>
+      <input id="rot" type="range" min="-80" max="80" step="1" value="0" disabled></label>
     <label>Oblique from AP: <span id="oblv">0°</span> <small>(+ = tube to lateral)</small>
       <input id="obl" type="range" min="-45" max="45" step="5" value="0"></label>
     <label><input id="invert" type="checkbox"> Invert image</label>

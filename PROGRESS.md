@@ -4,9 +4,9 @@
 - [x] 0 Repo set up
 - [x] 1 Mesh preparation (split, fracture cut, rig, skin)
 - [x] 2 Simulated C-arm (DRR) — reduction approved by owner
-- [x] 3 Wire logic + scoring (phone/desktop test mode) — awaiting owner check
+- [x] 3 Wire logic (phone/desktop test mode); scoring switched off for now (owner request)
 - [x] 4 Mixed reality on Quest 3 (calibration, rice box, haptics) — tested in a Quest 3 emulator; awaiting owner test on the headset
-- [ ] 5 Polish + deploy (website is live; start screen, help panel, in-MR score still to do)
+- [ ] 5 Polish + deploy (website is live; start screen, help panel still to do; no score for now)
 
 ## Last session (4)
 Done: js/xrmode.js (MR mode, "Enter MR" button shows only on a headset). Rod-tip pivot calibration (calib.js from hip-fracture-vr, accept < 2 mm). Box: rod tip on front-left, front-right, back-left corners; elbow placed lateral side up, humerus along the box length (proximal = left end; "Swap ends" button), highest lateral skin point level with the cloth. Fit nudges ±1 mm / ±1°; box and fit saved in localStorage. Skin opacity slider, nerve, wire size, Exit MR on the panel and on the left wrist. Wire follows the rod in soft tissue, stops at the cortex; trigger drills (8 mm/s, rod must be pushed in); A leave, B withdraw; left X shoot, Y AP/lat/oblique, stick oblique, grip skin. Haptics as SPEC. three-mesh-bvh added: wire ray tests 18 ms -> 0.3 ms (same results on 300 test lines).
@@ -100,3 +100,8 @@ Changed: B no longer removes the wire at once. "Wire bending" (hand off the line
 Web page: BACK button (B key) beside DRILL.
 Test: Quest emulator, left and right elbow, lateral position, 19 checks each (aim, lock, still hand, hand moved away, far-cortex buzz, back, re-aim, out, leave): pass. Web page, desktop and phone size: pass.
 Not tested on the real headset. Next: owner says if 3 mm and the speed feel right. A wire already left in still cannot be taken out in MR (review point 7).
+
+## Scoring switched off (owner request)
+Done: "Finish -> score" button and score page removed. In its place "Start again" (it was on the score page): clears wires, counters and now also the old X-ray; asks first if wires are in.
+Kept: js/score.js (not loaded) and its rules in SPEC section 3, so it can come back later. To restore: see the commit "Switch off scoring". Shots and passes are still counted on the screen.
+Review points about the score (1-3, 4, in-MR score) wait until scoring returns.

@@ -34,18 +34,11 @@
     #wui input[type=range] { width: 100%; }
     #drill, #back { flex: 1; background: #2d5a30 !important; font-size: 17px !important; touch-action: none; user-select: none; }
     #back { background: #6b4d10 !important; }
-    #finish { width: 100%; margin-top: 6px; background: #2d4f80 !important; }
+    #again { width: 100%; margin-top: 6px; background: #2d4f80 !important; }
     #wstate { margin-top: 4px; min-height: 2.6em; color: #cfe3ea; }
     #wstate.bending { color: #ff5a4a; font-weight: 700; }
     #wlist div { display: flex; justify-content: space-between; align-items: center; margin-top: 3px; }
     #wlist button { font-size: 12px !important; padding: 2px 6px !important; }
-    #score { position: fixed; inset: 4% 4%; overflow: auto; background: #101619f5; padding: 16px 20px; border-radius: 10px; }
-    #score table { border-collapse: collapse; width: 100%; }
-    #score td { padding: 6px 8px; border-top: 1px solid #2e3a40; vertical-align: top; }
-    #score .dot { width: 14px; height: 14px; border-radius: 50%; display: inline-block; }
-    #score .good { background: #3fbf5a; } #score .warn { background: #e0a020; } #score .bad { background: #e5483a; } #score .info { background: #7a8a92; }
-    #score .ref { color: #8fa2aa; font-size: 12px; }
-    #score button { font: 600 15px system-ui; padding: 7px 12px; border-radius: 6px; border: 1px solid #4a5a62; background: #1d282e; color: #e8eef2; cursor: pointer; margin: 10px 8px 0 0; }
   </style>
 </head>
 <body>
@@ -84,9 +77,8 @@
     <div class="row" style="margin-top:6px"><button id="drill">DRILL <small>(D)</small></button><button id="back">BACK <small>(B)</small></button></div>
     <div class="row" style="margin-top:6px"><button id="leave">Leave wire</button><button id="withdraw">Withdraw</button><button id="online">Back on line</button></div>
     <div id="wlist"></div>
-    <button id="finish">Finish → score</button>
+    <button id="again">Start again</button>
   </div>
-  <div id="score" hidden></div>
   <div id="live"></div>
   <div id="loading">Loading elbow…</div>
   <script type="module" src="./js/main.js"></script>

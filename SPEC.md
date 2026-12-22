@@ -37,7 +37,7 @@ Steps:
 - Tuning: owner may put real paediatric C-arm images in docs/private/ (not in git). Match contrast by eye; do not copy them into the app.
 
 ## 3. Phase 3 — Wire logic + scoring (test on phone/desktop first, no headset)
-Test mode (non-XR): tap an entry point on the skin, then two sliders (direction angles) and "drill" / "back" buttons that move the wire in / out in 1 mm steps. Shows the same C-arm and score.
+Test mode (non-XR): tap an entry point on the skin, then two sliders (direction angles) and "drill" / "back" buttons that move the wire in / out in 1 mm steps. Shows the same C-arm. "Start again" button = new case (wires, X-rays and counters cleared).
 
 Wire behaviour:
 - K-wire diameter: 1.6 mm default; 2.0 mm option (BOAST recommends 2 mm).
@@ -48,7 +48,7 @@ Wire behaviour:
 - "Leave wire" keeps it in place; "Withdraw" (web page) removes it fully (counts as a pass if it was locked in bone).
 - Max 4 wires.
 
-Score panel (shown on "Finish"), each item with a one-line reason:
+Score panel: SWITCHED OFF for now, may come back later (owner request). Code kept in public/js/score.js, not loaded. Items, each with a one-line reason:
 1. Number of wires: 3 lateral-entry wires recommended for type III. [Sankar 2007; JBJS EST 2018]
 2. Each wire engages BOTH fragments. [Sankar 2007; Skaggs 2004]
 3. Bicortical fixation: at least 2 wires cross the far cortex of the proximal fragment. [Sankar 2007]
@@ -74,7 +74,7 @@ Score panel (shown on "Finish"), each item with a one-line reason:
 - Rice gives soft-tissue resistance only; bone feel comes from haptics and the wire lock. State this in the help panel.
 
 ## 5. Phase 5 — Polish
-- Start screen: Calibrate → Practise → Score. Reset case button.
+- Start screen: Calibrate → Practise. Reset case button. (No score for now.)
 - Help panel with the controls.
 - GitHub Pages deploy; check it opens on the Quest browser and on a phone (test mode).
 

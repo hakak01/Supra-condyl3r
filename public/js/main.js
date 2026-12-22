@@ -1,4 +1,4 @@
-// Desktop/phone test mode: elbow models + simulated C-arm (phase 2) + K-wires and score (phase 3).
+// Desktop/phone test mode: elbow models + simulated C-arm (phase 2) + K-wires (phase 3). The score is switched off for now (score.js, not loaded).
 // Tap the skin = entry point; two sliders = wire direction (angles on the AP and lateral images); DRILL / BACK = 1 mm steps.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -7,7 +7,6 @@ import { DRR } from './drr.js';
 import { Monitor } from './monitor.js';
 import { viewGeom, viewLabel, viewFrame, poseElbow, poseAxes } from './carm.js';
 import { RayModel, WireLogic, MAX_WIRES } from './wire.js';
-import { scoreConstruct } from './score.js';
 import { setupMR } from './xrmode.js';
 import { CArmModel, makeRoom } from './theatre.js';
 
@@ -29,7 +28,6 @@ try { if (localStorage.getItem('supracondylar.side') === 'right') state.side = '
 try { if (localStorage.getItem('supracondylar.position') === 'ap') state.pose = 'ap'; } catch (e) { /* private mode */ }
 const isAP = () => state.pose === 'ap';       // AP position: front of the elbow to the ceiling; 'lat' = lateral side up (rice box)
 const isRight = () => state.side === 'right'; // right elbow = the left model mirrored (carm.js poseElbow)
-const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // ---------- scene ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -226,8 +224,8 @@ async function main() {
   $('shoot').onclick = shoot;
   addEventListener('keydown', e => {
     if (e.code === 'Space' && e.target.tagName !== 'INPUT') { e.preventDefault(); shoot(); }
-    if (e.code === 'KeyD' && $('score').hidden) drillOnce();
-    if (e.code === 'KeyB' && $('score').hidden) backOnce();
+    if (e.code === 'KeyD') drillOnce();
+    if (e.code === 'KeyB') backOnce();
   });
   $('invert').onchange = e => { drr.invert = e.target.checked; drr.reprocess(); monitor.imageUpdated(); };
   $('skin').onchange = e => { // ghost = see-through; full = normal opaque skin (bones and wire inside hidden); off
@@ -257,22 +255,11 @@ async function main() {
     $(id).addEventListener('pointerdown', e => { e.preventDefault(); stopHold(); if ($(id).disabled) return; step(); hold = setInterval(step, 150); });
     ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => $(id).addEventListener(ev, stopHold));
   }
-  $('finish').onclick = () => {
-    if (logic.active) { if (logic.active.depth > 0) logic.leave(); else logic.withdraw(); }
-    const { items, lines } = scoreConstruct(logic.wires, ctx, { shots: state.shots, passes: logic.passes });
-    const el = $('score');
-    el.innerHTML = '<h2 style="margin-top:0">Score</h2><table>' + items.map((it, i) => `<tr><td><span class="dot ${it.status}"></span></td>`
-      + `<td><b>${i + 1}. ${esc(it.title)}</b><br>${esc(it.value)}<br><small>${esc(it.reason)}</small>`
-      + (it.ref ? `<div class="ref">${esc(it.ref)}</div>` : '') + '</td></tr>').join('') + '</table>'
-      + '<h3>Wires</h3>' + (lines.map(l => `<div>${esc(l)}</div>`).join('') || 'none')
-      + '<div><button id="sclose">Back to the case</button><button id="sreset">Start again</button></div>';
-    el.hidden = false; refreshUI();
-    $('sclose').onclick = () => { el.hidden = true; };
-    $('sreset').onclick = () => { newCase(); el.hidden = true; };
-  };
+  $('again').onclick = () => { if (!logic.all().length || confirm('Start again? The wires will be removed.')) newCase(); };
   function newCase() {
     logic.wires = []; logic.active = null; logic.passes = 0; logic.bending = null;
     state.shots = 0; $('shots').textContent = 0; refreshUI();
+    drr.clear(); monitor.imageUpdated(); $('busy').textContent = '';
   }
   // left / right elbow and its position. Desktop view: table, camera and monitor are mirrored with the proximal end (the headset has its own places)
   const proxRight = () => isRight() !== isAP();
@@ -292,10 +279,10 @@ async function main() {
     if (side === state.side) return;
     state.side = side;
     try { localStorage.setItem('supracondylar.side', side); } catch (e) { /* private mode */ }
-    newCase(); drr.clear(); monitor.imageUpdated(); $('busy').textContent = '';
+    newCase();
     showSide(); mr.sideChanged();
   }
-  function setPose(pose) { // turns the whole arm: the wires, X-rays and score stay
+  function setPose(pose) { // turns the whole arm: the wires and X-rays stay
     if (pose === state.pose) return;
     state.pose = pose;
     try { localStorage.setItem('supracondylar.position', pose); } catch (e) { /* private mode */ }

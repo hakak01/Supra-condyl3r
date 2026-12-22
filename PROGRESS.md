@@ -83,3 +83,12 @@ MR: the arm lies ON the cloth (box = arm table), the wire goes in from the side 
 Test: lateral position identical to before (both elbows); AP: page (left: tap, drill, X-ray, score) and Quest emulator (both elbows: full wire, buttons, fit, exit) pass. Picture: docs/ap_position.png.
 Not tested on the real headset. Watch: controller is only ~3 cm above cloth level, clear of a 30 x 20 cm box, but may touch a bigger one. Wire hand rule unchanged (left elbow = right hand); the hand on the distal side may be easier in AP: use the "Wire" button.
 Next: owner says if rice feel is wanted in AP (needs a cloth window in the side of the box).
+
+## Box with height, elbow inside it (owner request)
+Owner found: the elbow appeared on top of the box. Cause: only the box top was touched (height unknown); lateral position had the skin level with the cloth, AP position lay ON the cloth.
+Done: corner 3 is now a BOTTOM corner at the back (left or right), at table level. The app then knows length, width and height and draws a 3D box (edges + faint walls). Any order still works; 3 top corners, or a bottom corner straight under a top one, are refused with the reason.
+Lateral position: whole arm in the box, lateral skin 2 cm under the cloth (SINK_MM in xrmode.js; less in a low box). AP position: arm half-way down the box, lateral skin 2 cm behind the front side; the forearm still points up out of the box.
+This replaces the "ON the cloth" and "level with the cloth" lines above. Old saved boxes have no height: calibrate the box once more.
+AP needs a real cloth-covered opening in the FRONT side of the box, or the cardboard stops the rod.
+Test: 48,000 simulated calibrations with 5 mm hand error, all orders: all right. Quest emulator: both positions, right elbow, full wire to the far cortex, wrong corner refused, saved box after restart: pass. Picture: docs/box_3d.png.
+Not tested on the real headset. Next: owner tests the depth (2 cm) and says if AP needs the opening or should go back on the cloth.

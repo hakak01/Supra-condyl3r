@@ -2,9 +2,10 @@
 // Props: a rice box with cloth over the top (= lateral skin); a rod taped to a controller (= K-wire): right controller for a left
 // elbow, left controller for a right elbow (a rod on each; the wire hand can also be chosen by hand).
 // Rod: tip + direction calibrated as in hakak01/knee-tears (calibration.js, finetune.js), one calibration per controller (rods.js).
-// Box: rod tip on 3 corners of the box top, any order (boxmath.js), on its own page. The elbow lies in the box, lateral side up, humerus along the box length,
-// highest point of the lateral skin level with the cloth. AP position: it lies ON the cloth instead (as on an arm table), front to the ceiling. Shared settings (view, skin, nerve, wire size, shoot, leave,
-// withdraw) press the page's own controls, so the page and MR always agree. Panels: panel.js.
+// Box: rod tip on 2 top corners and 1 bottom corner at the back, any order (boxmath.js), on its own page = the whole box with its height.
+// The elbow lies INSIDE the box, lateral side up, humerus along the box length, the lateral skin a little under the cloth (SINK_MM).
+// AP position: front to the ceiling, half-way down the box, the lateral skin a little behind the FRONT side (needs an opening there for the rod).
+// Shared settings (view, skin, nerve, wire size, shoot, leave, withdraw) press the page's own controls, so the page and MR always agree. Panels: panel.js.
 import * as THREE from 'three';
 import { Panel } from './panel.js';
 import { Calibrator, COLORS } from './calibration.js';
@@ -14,15 +15,16 @@ import { rods, saveRods, otherHand, rodReady, rodPose, rodLen, rodSummary } from
 import { poseElbow, poseAxes } from './carm.js';
 import { solveBox, sameCorner } from './boxmath.js';
 
-const BOX_KEY = 'boxCorners', FIT_KEY = { lat: 'boxFit', ap: 'boxFitAP' }, HAND_KEY = 'supracondylar.wireHand';
-const CORNERS = ['FRONT-LEFT', 'FRONT-RIGHT', 'BACK-LEFT'];
+const BOX_KEY = 'box3D', FIT_KEY = { lat: 'boxFit', ap: 'boxFitAP' }, HAND_KEY = 'supracondylar.wireHand';
+const CORNERS = ['FRONT-LEFT, TOP', 'FRONT-RIGHT, TOP', 'BACK-LEFT, BOTTOM'];
 const DRILL_MM_S = 8;           // drilling speed while the trigger is held
 const PUSH_LAG_MM = 3;          // drilling needs the rod pushed in to within this of the wire tip
 const NERVE_WARN_MM = 5;        // warning buzz when the wire tip is this close to the ulnar nerve
 const BACK_MM = 200;            // the rod line is traced from this far behind the tip to find the skin
 const FOLLOW_MM = 0.2, FOLLOW_DEG = 0.2; // a free wire follows the rod when it moves more than this
 const TOP_R_MM = 25;            // skin top = highest lateral skin point within this radius of the isocentre
-const ON_BOX_MM = 100;          // AP position: the part of the arm this near the isocentre lies on the cloth
+const ON_BOX_MM = 100;          // the part of the arm this near the isocentre must fit in the box
+const SINK_MM = 20;             // the lateral skin is this far inside the box (less in a small box: then the arm is in the middle)
 const NO_FIT = { x: 0, y: 0, z: 0, yaw: 0, tilt: 0, flip: false };
 
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
@@ -34,13 +36,13 @@ export function setupMR(app) {
   const isoM = ctx.iso.clone().multiplyScalar(0.001); // isocentre in the elbow group (metres)
   const D2R = THREE.MathUtils.degToRad;
 
-  // highest lateral skin point near the elbow (mm above the isocentre): it touches the cloth
+  // highest lateral skin point near the elbow (mm above the isocentre): the side of the arm nearest the cloth
   const sp = skinRM.meshes[0].geometry.attributes.position, v = new THREE.Vector3();
-  let topMm = 0, backMm = 0; // backMm = lowest point of the back of the arm (mm below the isocentre) in the AP position
+  let topMm = 0, backMm = 0, medMm = 0; // backMm, medMm = how far the back and the medial side of the arm reach from the isocentre (mm)
   for (let i = 0; i < sp.count; i++) {
     v.fromBufferAttribute(sp, i).sub(ctx.iso);
     if (Math.hypot(v.dot(SH), v.dot(PO)) < TOP_R_MM) topMm = Math.max(topMm, v.dot(LA));
-    if (Math.abs(v.dot(SH)) < ON_BOX_MM) backMm = Math.max(backMm, v.dot(PO));
+    if (Math.abs(v.dot(SH)) < ON_BOX_MM) { backMm = Math.max(backMm, v.dot(PO)); medMm = Math.max(medMm, -v.dot(LA)); }
   }
   const SKIN = ['ghost', 'full', 'off'], setSkin = m => { $('skin').value = m; $('skin').dispatchEvent(new Event('change')); };
 
@@ -120,25 +122,28 @@ export function setupMR(app) {
 
   // ---------- box ----------
   const boxViz = new THREE.Group(); boxViz.visible = false; scene.add(boxViz);
-  function makeBox(c) { // c = [front-left, front-right, back-left] (world m)
+  function makeBox(c, height) { // c = [front-left, front-right, back-left] of the top (world m)
     const X = c[1].clone().sub(c[0]), len = X.length(); X.normalize();
     const B = c[2].clone().sub(c[0]);
     const U = new THREE.Vector3().crossVectors(X, B).normalize();    // up, out of the box top
     const Z = new THREE.Vector3().crossVectors(X, U);                 // towards the front (the trainee)
     const depth = -B.dot(Z);
     const C = c[0].clone().addScaledVector(X, len / 2).addScaledVector(Z, -depth / 2);
-    return { c, X, U, Z, len, depth, C };
+    return { c, X, U, Z, len, depth, height, C }; // C = middle of the top
   }
   function showBox() {
     boxViz.clear(); boxViz.visible = !!box; if (!box) return;
-    const { c, X, Z, len, depth } = box, fl = c[0];
-    const pts = [fl, fl.clone().addScaledVector(X, len), fl.clone().addScaledVector(X, len).addScaledVector(Z, -depth), fl.clone().addScaledVector(Z, -depth)];
-    boxViz.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x7fd4ff })));
-    for (const p of c) { const b = new THREE.Mesh(new THREE.SphereGeometry(0.004), new THREE.MeshBasicMaterial({ color: 0xffe08a })); b.position.copy(p); boxViz.add(b); }
+    const { c, X, U, Z, len, depth, height, C } = box, g = new THREE.BoxGeometry(len, height, depth);
+    // the 12 edges, and the far walls and floor seen from inside, faint: shows that the arm is IN the box
+    const walls = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0x2f6f94, transparent: true, opacity: 0.3, side: THREE.BackSide, depthWrite: false }));
+    const lines = new THREE.LineSegments(new THREE.EdgesGeometry(g), new THREE.LineBasicMaterial({ color: 0x7fd4ff }));
+    walls.renderOrder = -1;
+    for (const o of [walls, lines]) { o.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, U, Z)); o.position.copy(C).addScaledVector(U, -height / 2); boxViz.add(o); }
+    for (const p of [c[0], c[1], c[2].clone().addScaledVector(U, -height)]) { const b = new THREE.Mesh(new THREE.SphereGeometry(0.004), new THREE.MeshBasicMaterial({ color: 0xffe08a })); b.position.copy(p); boxViz.add(b); }
   }
   function loadBox() {
     const a = load(BOX_KEY, null);
-    box = a?.length === 3 ? makeBox(a.map(p => new THREE.Vector3().fromArray(p))) : null;
+    box = a?.c?.length === 3 && a.height > 0 ? makeBox(a.c.map(p => new THREE.Vector3().fromArray(p)), a.height) : null;
     showBox(); placeElbow();
   }
   // while the box is calibrated: a numbered dot on each corner; the arm, C-arm and X-ray screen are hidden, the menu is out of the way
@@ -183,20 +188,27 @@ export function setupMR(app) {
     const hs = [...mr.heads, headPos()], head = hs.reduce((a, b) => a.add(b), new THREE.Vector3()).divideScalar(hs.length); // mean: you lean over the box
     const q = solveBox([...mr.corners, p], head);
     if (!q.ok) { no(`${q.reason} Corner 3 not recorded: touch it again, or undo corner 2.`); return; }
-    box = makeBox(q.c); save(BOX_KEY, q.c.map(v => v.toArray())); pulse(s, 1, 200);
-    closeBox(`Box saved ✓ Size about ${(box.len * 100).toFixed(0)} × ${(box.depth * 100).toFixed(0)} cm (only for information)${q.warn ? `. Check: ${q.warn}` : ''}`);
+    box = makeBox(q.c, q.height); save(BOX_KEY, { c: q.c.map(v => v.toArray()), height: q.height }); pulse(s, 1, 200);
+    const warn = q.warn || (box.height * 1000 < topMm + medMm ? 'box lower than the arm' : ''), cm = m => (m * 100).toFixed(0);
+    closeBox(`Box saved ✓ About ${cm(box.len)} × ${cm(box.depth)} cm, ${cm(box.height)} cm high${warn ? `. Check: ${warn}` : ''}`);
   }
 
-  // elbow in the box: lateral up, humerus along the box length, forearm towards you, skin top on the cloth, then the fit nudges.
+  // elbow inside the box: lateral up, humerus along the box length, forearm towards you, skin a little under the cloth, then the fit nudges.
   // Left elbow: proximal = left end of the box; right elbow (mirrored): right end. Swap ends turns it half round.
-  // AP position: on the cloth, front to the ceiling, lateral side towards you, proximal = right end for a left elbow.
+  // AP position: front to the ceiling, half-way down the box, lateral side towards you a little behind the front side of the box,
+  // proximal = right end for a left elbow.
+  function isoInBox() { // mm from the middle of the box top to the isocentre: u = up, z = towards the front
+    const gap = room => THREE.MathUtils.clamp((room * 1000 - topMm - medMm) / 2, 0, SINK_MM); // lateral skin to the cloth or the front side
+    if (!isAP()) return { u: -gap(box.height) - topMm, z: 0 };
+    return { u: Math.max(-box.height * 500, backMm - box.height * 1000), z: box.depth * 500 - gap(box.depth) - topMm }; // the back of the arm stays above the floor
+  }
   function placeElbow() {
     if (!mr.active) return;
     elbow.visible = !!box; if (!box) return;
     const axes = poseAxes(isAP(), state.side === 'right', box.X, box.U, fit.flip);
     const nudges = new THREE.Quaternion().setFromAxisAngle(box.U, D2R(fit.yaw)).multiply(new THREE.Quaternion().setFromAxisAngle(axes.H, D2R(fit.tilt)));
-    const isoW = box.C.clone().addScaledVector(box.U, (fit.y + (isAP() ? backMm : -topMm)) / 1000)
-      .addScaledVector(box.X, fit.x / 1000).addScaledVector(box.Z, fit.z / 1000);
+    const at = isoInBox();
+    const isoW = box.C.clone().addScaledVector(box.U, (at.u + fit.y) / 1000).addScaledVector(box.X, fit.x / 1000).addScaledVector(box.Z, (at.z + fit.z) / 1000);
     poseElbow(elbow, { LA, PO, SH }, isoM, axes, isoW, nudges);
   }
   const nudge = (k, d) => () => { fit[k] = k === 'flip' ? !fit.flip : +(fit[k] + d).toFixed(1); save(FIT_KEY[state.pose], fit); placeElbow(); };
@@ -232,7 +244,7 @@ export function setupMR(app) {
     if (logic.active) { say('Leave or withdraw the wire first'); return; }
     setPose(isAP() ? 'lat' : 'ap');
     mr.needOut = true; mr.err = ''; // the arm may land on the rod: pull it out before the next wire
-    say(isAP() ? 'AP position: front of the elbow to the ceiling, on the cloth. Wire from the side.' : 'Lateral position: lateral side up, in the box');
+    say(isAP() ? 'AP position: front of the elbow to the ceiling. Wire in through the front side of the box.' : 'Lateral position: lateral side up, in the box');
   }
   function setPage(p) {
     for (const c of Object.values(cals)) if (c.isRecording()) c.reset(); // a half recording is not used
@@ -247,11 +259,11 @@ export function setupMR(app) {
   const statusText = () => {
     if (mr.msg && performance.now() < mr.msgUntil) return mr.msg;
     if (!rodReady(wireHand)) return needRod();
-    if (!box) return 'Calibrate the box: rod tip on 3 corners of the box top';
+    if (!box) return 'Calibrate the box: rod tip on 2 top corners and 1 bottom corner';
     if (mr.err) return mr.err;
     if (mr.needOut && !logic.active) return 'Pull the rod out of the skin for the next wire';
     const st = logic.state();
-    if (st.key === 'none' && !logic.full) return isAP() ? 'Push the rod tip into the lateral skin (side facing you) to start a wire' : 'Push the rod tip through the cloth to start a wire';
+    if (st.key === 'none' && !logic.full) return isAP() ? 'Push the rod in through the front side of the box, into the lateral skin' : 'Push the rod tip through the cloth, into the skin just below it';
     if (st.key === 'outside') return 'Tip at the skin: aim, then push in';
     return st.text;
   };
@@ -327,7 +339,8 @@ export function setupMR(app) {
   const boxPage = [
     T(20, 60, 520, 40, () => `Box · corner ${mr.corners.length + 1} of 3`, { size: 34, weight: 700, color: '#ffffff' }),
     T(20, 112, 520, 44, () => CORNERS[mr.corners.length], { size: 38, weight: 700, color: '#ffe08a' }),
-    T(20, 172, 520, 170, () => `Rod tip on this corner of the box top, then press the ${wireHand.toUpperCase()} trigger. One short buzz = recorded.\nFront = the side near you. Another order also works.`, { size: 26, wrap: true }),
+    T(20, 172, 520, 170, () => (mr.corners.length < 2 ? `Rod tip on this corner of the box TOP, then press the ${wireHand.toUpperCase()} trigger. One short buzz = recorded.\nFront = the side near you.`
+      : `Now a corner of the box BOTTOM, at the back, where the box stands on the table: gives the height. Then press the ${wireHand.toUpperCase()} trigger.\nBack-right bottom also works.`), { size: 26, wrap: true }),
     ...CORNERS.map((c, i) => T(40, 352 + i * 40, 480, 36, () => `${i + 1}  ${i < mr.corners.length ? 'recorded ✓' : c.toLowerCase()}`, { size: 27, color: () => (i < mr.corners.length ? COLORS.good : i === mr.corners.length ? '#ffe08a' : '#8fa3ac') })),
     T(20, 484, 520, 150, () => mr.boxMsg, { size: 26, weight: 700, wrap: true, color: () => (mr.boxBad ? COLORS.bad : COLORS.good) }),
     btn(20, 646, 255, 70, () => `Undo last corner (${face(wireHand)[1]})`, undoCorner, { size: 22, disabled: () => !mr.corners.length }),
@@ -349,7 +362,7 @@ export function setupMR(app) {
     if (box) {
       const eye = box.C.clone().addScaledVector(box.Z, box.depth / 2 + 0.35).addScaledVector(box.U, 0.55);
       panel.mesh.position.copy(box.c[0]).addScaledVector(box.X, right ? box.len + 0.32 : -0.32).addScaledVector(box.U, 0.32);
-      monitor.root.position.copy(box.C).addScaledVector(box.Z, -box.depth / 2 - 0.25).addScaledVector(box.U, isAP() ? 0.26 : 0.42); // AP position: the X-ray tube is above the elbow, look under it
+      monitor.root.position.copy(box.C).addScaledVector(box.Z, -box.depth / 2 - 0.25).addScaledVector(box.U, isAP() ? 0.23 + isoInBox().u / 1000 : 0.42); // AP position: the X-ray tube is above the elbow, look under it
       panel.mesh.lookAt(eye); monitor.root.lookAt(eye);
     } else {
       const fwd = camera.getWorldDirection(new THREE.Vector3()); fwd.y = 0; fwd.normalize();
@@ -493,5 +506,5 @@ export function setupMR(app) {
   }
 
   return { get active() { return mr.active; }, frame, start, exit, sideChanged: () => setWireHand(handFor(state.side)),
-    poseChanged: () => { fit = loadFit(); if (mr.active) { placeElbow(); placeUI(); } }, debug: { mr, ctrls, cals, rods, ft, panel, pages, wrist, setPage, get wireHand() { return wireHand; }, get calHand() { return calHand; }, get box() { return box; }, fit: () => fit, topMm, backMm } };
+    poseChanged: () => { fit = loadFit(); if (mr.active) { placeElbow(); placeUI(); } }, debug: { mr, ctrls, cals, rods, ft, panel, pages, wrist, setPage, get wireHand() { return wireHand; }, get calHand() { return calHand; }, get box() { return box; }, fit: () => fit, topMm, backMm, medMm } };
 }

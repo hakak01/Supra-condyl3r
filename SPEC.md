@@ -1,7 +1,7 @@
 # SPEC.md — Supracondylar MR Pinning Trainer, version 1
 
 ## 0. Scope of version 1
-- ONE case: Gartland III posteromedial (extension type), already reduced.
+- ONE case: Gartland III posteromedial (extension type), already reduced. Left elbow (the scan) or right elbow (the same model mirrored) (owner request).
 - Task: closed lateral-entry pinning under simulated C-arm. Medial pin allowed but flagged for ulnar nerve risk.
 - Elbow fixed in hyperflexion (default 130°, adjustable 90–140° in settings). Forearm rotation (pronation): NOT in v1.
 - Out of scope for v1: reduction manoeuvres, other Gartland types, flexion type, vessels other than as listed, forearm rotation.
@@ -59,12 +59,14 @@ Score panel (shown on "Finish"), each item with a one-line reason:
 
 ## 4. Phase 4 — Mixed reality on Quest 3
 - WebXR immersive-ar, passthrough on, local-floor. "Exit MR" button always visible (reuse from hip-fracture-vr if possible).
-- Rod-tip calibration: pivot calibration — owner holds the rod tip still in a small dent and rotates the controller for ~5 s; solve the tip offset by least squares. Show the error in mm; accept if <2 mm. Save in localStorage.
+- Rod calibration: the same as in hakak01/knee-tears (owner request), one per controller (RIGHT rod, LEFT rod), each saved in localStorage:
+  step 1 tip (tip in a dent, swing in a cone ~10 s), step 2 direction (rod in a short still tube, twist ~10 s), wander test, fine-tune page. Same limits as knee-tears.
+- Wire hand: right controller for a left elbow, left controller for a right elbow (changes with the Elbow button; can also be set by hand). The other hand does the C-arm and view.
 - Box calibration: touch the rod tip to 3 marked points on the box top (front-left corner, front-right corner, back-left corner). Build the box frame from these. Save in localStorage. "Re-calibrate box" button.
-- Placement: the virtual elbow sits inside the box, lateral side UP, so the lateral skin surface lies exactly on the cloth top. Humerus long axis along the box length. Small nudge controls (±1 mm, ±1°) for fine fit.
+- Placement: the virtual elbow sits inside the box, lateral side UP, so the lateral skin surface lies exactly on the cloth top. Humerus long axis along the box length (proximal = left end for a left elbow, right end for a right elbow). Small nudge controls (±1 mm, ±1°) for fine fit.
 - The skin can be shown, faded (slider) or hidden to see bones, wires and the ulnar nerve.
-- Controls (right controller = wire driver): trigger = drill; A = leave wire; B = withdraw. Left controller: X = shoot C-arm; Y = switch view (AP / lateral / oblique); thumbstick = oblique angle; grip = show/hide skin.
-- Haptics on the right controller: short pulse at skin entry, stronger pulse at cortex contact, steady buzz while drilling, sharp pulse at far-cortex exit, warning buzz near the ulnar nerve.
+- Controls: wire hand: trigger = drill; A (left hand: X) = leave wire; B (Y) = withdraw. Other hand: X (A) = shoot C-arm; Y (B) = switch view (AP / lateral / oblique); thumbstick = oblique angle; grip = show/hide skin.
+- Haptics on the wire hand: short pulse at skin entry, stronger pulse at cortex contact, steady buzz while drilling, sharp pulse at far-cortex exit, warning buzz near the ulnar nerve.
 - Rice gives soft-tissue resistance only; bone feel comes from haptics and the wire lock. State this in the help panel.
 
 ## 5. Phase 5 — Polish

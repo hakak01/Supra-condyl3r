@@ -1,14 +1,19 @@
 // Phase 4: mixed reality on Meta Quest 3 (WebXR immersive-ar = passthrough, local-floor).
-// Props: a rice box with cloth over the top (= lateral skin); a rod taped to the RIGHT controller (= K-wire).
-// Rod tip: pivot calibration (calib.js, from hip-fracture-vr). Rod axis = controller centre -> calibrated tip.
+// Props: a rice box with cloth over the top (= lateral skin); a rod taped to a controller (= K-wire): right controller for a left
+// elbow, left controller for a right elbow (a rod on each; the wire hand can also be chosen by hand).
+// Rod: tip + direction calibrated as in hakak01/knee-tears (calibration.js, finetune.js), one calibration per controller (rods.js).
 // Box: rod tip on 3 corners of the box top. The elbow lies in the box, lateral side up, humerus along the box length,
 // highest point of the lateral skin level with the cloth. Shared settings (view, skin, nerve, wire size, shoot, leave,
-// withdraw) press the page's own controls, so the page and MR always agree. Panels: panel.js (from hip-fracture-vr).
+// withdraw) press the page's own controls, so the page and MR always agree. Panels: panel.js.
 import * as THREE from 'three';
 import { Panel } from './panel.js';
-import { RodCalib } from './calib.js';
+import { Calibrator, COLORS } from './calibration.js';
+import { FineTune, MOVE_LABEL, TURN_LABEL } from './finetune.js';
+import { MOVES, TURNS } from './finetunemath.js';
+import { rods, saveRods, otherHand, rodReady, rodPose, rodLen, rodSummary } from './rods.js';
+import { poseElbow } from './carm.js';
 
-const BOX_KEY = 'boxCorners', FIT_KEY = 'boxFit';
+const BOX_KEY = 'boxCorners', FIT_KEY = 'boxFit', HAND_KEY = 'supracondylar.wireHand';
 const CORNERS = ['FRONT-LEFT', 'FRONT-RIGHT', 'BACK-LEFT'];
 const DRILL_MM_S = 8;           // drilling speed while the trigger is held
 const PUSH_LAG_MM = 3;          // drilling needs the rod pushed in to within this of the wire tip
@@ -23,7 +28,7 @@ const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 const wrap = (t, n) => { const out = ['']; for (const w of t.split(' ')) { if ((out.at(-1) + ' ' + w).trim().length > n) out.push(w); else out[out.length - 1] = (out.at(-1) + ' ' + w).trim(); } return out; };
 
 export function setupMR(app) {
-  const { renderer, scene, camera, elbow, mm, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $ } = app;
+  const { renderer, scene, camera, elbow, mm, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $, setSide, onTable } = app;
   const isoM = ctx.iso.clone().multiplyScalar(0.001); // isocentre in the elbow group (metres)
   const D2R = THREE.MathUtils.degToRad;
 
@@ -37,8 +42,11 @@ export function setupMR(app) {
   const SKIN = ['ghost', 'full', 'off'], setSkin = m => { $('skin').value = m; $('skin').dispatchEvent(new Event('change')); };
 
   const mr = { active: false, frames: 0, msg: '', err: '', boxStep: -1, corners: [], needOut: false, key: 'none',
-    drillAcc: 0, lastBuzz: 0, lastWarn: 0, drawn: '' };
-  let box = null, fit = { ...NO_FIT, ...load(FIT_KEY, {}) }, rodT = null;
+    drillAcc: 0, lastBuzz: 0, lastWarn: 0, page: 'main', sideAsk: -1e9 };
+  let box = null, fit = { ...NO_FIT, ...load(FIT_KEY, {}) };
+  const handFor = side => (side === 'right' ? 'left' : 'right'); // the hand that comes in from the distal-lateral side
+  let wireHand = load(HAND_KEY, null); if (wireHand !== 'right' && wireHand !== 'left') wireHand = handFor(state.side);
+  let calHand = wireHand; // the rod shown on the Rod page
 
   // ---------- controllers ----------
   const rayGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]);
@@ -46,8 +54,8 @@ export function setupMR(app) {
   const ctrls = [0, 1].map(i => {
     const ctrl = renderer.xr.getController(i), grip = renderer.xr.getControllerGrip(i);
     const ray = new THREE.Line(rayGeo, rayMat); ray.visible = false; ctrl.add(ray);
-    const s = { i, ctrl, grip, ray, source: null, hit: null, panel: null, prev: [] };
-    ctrl.addEventListener('connected', e => { s.source = e.data; if (s === right()) loadRod(); });
+    const s = { i, ctrl, grip, ray, source: null, hit: null, panel: null, prev: [], edge: [] };
+    ctrl.addEventListener('connected', e => { s.source = e.data; });
     ctrl.addEventListener('disconnected', () => { s.source = null; });
     ctrl.addEventListener('selectstart', () => onSelect(s));
     ctrl.addEventListener('selectend', () => { if (s.panel) s.panel.pointerUp(s.i); });
@@ -55,36 +63,56 @@ export function setupMR(app) {
     return s;
   });
   const hand = h => ctrls.find(s => s.source?.handedness === h);
-  const right = () => hand('right'), left = () => hand('left');
+  const wireC = () => hand(wireHand), otherC = () => hand(otherHand(wireHand)); // the wire driver, and the hand for C-arm and view
   const pulse = (s, intensity, ms) => {
     const a = s?.source?.gamepad?.hapticActuators?.[0];
     if (a) try { a.pulse(Math.min(1, intensity), ms); } catch (e) { /* no haptics */ }
   };
-  const pressed = (s, k) => { // button k went down this frame (xr-standard: 1 grip, 4 A/X, 5 B/Y)
-    const now = !!s?.source?.gamepad?.buttons[k]?.pressed, was = s.prev[k]; s.prev[k] = now; return now && !was;
+  const readButtons = s => { // edge[k] = button k went down this frame (xr-standard: 1 grip, 4 A/X, 5 B/Y)
+    for (const k of [1, 4, 5]) { const now = !!s.source?.gamepad?.buttons[k]?.pressed; s.edge[k] = now && !s.prev[k]; s.prev[k] = now; }
   };
   const trigger = s => s?.source?.gamepad?.buttons[0]?.value ?? 0;
 
-  // ---------- rod tip (pivot calibration) ----------
-  const calib = new RodCalib({ controllers: ctrls, pulse });
+  // ---------- the rods: calibration (as knee-tears), one per controller ----------
   const say = m => { mr.msg = m; mr.msgUntil = performance.now() + 5000; }; // a message shows for 5 s (or while its step waits)
-  calib.onChange = () => say(calib.msg);
-  calib.onSaved = () => loadRod();
-  const rodLine = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x40e0ff }));
-  function loadRod() {
-    const s = right(); rodT = s ? calib.load(s) : null;
-    if (!rodT) return;
-    rodLine.geometry.setFromPoints([rodT, rodT.clone().setLength(Math.max(0, rodT.length() - 0.15))]); // axis check line
-    s.grip.add(rodLine);
+  const tracked = h => { const s = hand(h); return s?.grip.visible ? s : null; };
+  function rodWorld(h) { // tip and direction of a rod in the room (m), or null
+    const s = tracked(h); if (!s || !rods[h].hasTip) return null;
+    s.grip.updateMatrixWorld();
+    const p = rodPose(h);
+    return { s, tipW: new THREE.Vector3(...p.tip).applyMatrix4(s.grip.matrixWorld), dirW: new THREE.Vector3(...p.axis).transformDirection(s.grip.matrixWorld) };
+  }
+  const cals = Object.fromEntries(['right', 'left'].map(h => [h, new Calibrator({ hand: h, store: rods[h], save: saveRods,
+    rawGrip: () => tracked(h)?.grip ?? null, tipWorld: () => rodWorld(h)?.tipW ?? null, dirWorld: () => rodWorld(h)?.dirW ?? null,
+    haptic: (k, ms) => pulse(hand(h), k, ms) })]));
+  const cal = () => cals[calHand];
+  const ft = new FineTune({ ctrl: hand, held: h => { const s = hand(h); return trigger(s) > 0.5 && !s?.hit; }, pulse: (h, k, ms) => pulse(hand(h), k, ms), onChange: () => {} });
+
+  // each rod is drawn as a thin line with a ball at the tip: does it lie on the real rod?
+  const rodViz = Object.fromEntries(['right', 'left'].map(h => {
+    const g = new THREE.Group(), line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, 1)]), new THREE.LineBasicMaterial({ color: 0x40e0ff }));
+    g.add(line, new THREE.Mesh(new THREE.SphereGeometry(0.003, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffe08a }))); g.visible = false;
+    return [h, { g, line }];
+  }));
+  const Zm = new THREE.Vector3(0, 0, -1);
+  function drawRods() {
+    for (const h of ['right', 'left']) {
+      const s = hand(h), { g, line } = rodViz[h];
+      g.visible = !!s && rods[h].hasTip && (mr.page === 'main' ? h === wireHand : h === calHand && mr.page === 'rod');
+      if (!g.visible) continue;
+      if (g.parent !== s.grip) s.grip.add(g);
+      const p = rodPose(h);
+      g.position.fromArray(p.tip); g.quaternion.setFromUnitVectors(Zm, new THREE.Vector3(...p.axis));
+      line.visible = rods[h].hasAxis; line.scale.z = rodLen(h);
+    }
   }
   const mmInv = new THREE.Matrix4();
-  function rod() { // rod tip and direction, world (m) and model (mm); null if not ready
-    const s = right(); if (!s || !rodT || !s.grip.visible) return null;
-    s.grip.updateMatrixWorld();
-    const tipW = rodT.clone().applyMatrix4(s.grip.matrixWorld), dirW = rodT.clone().transformDirection(s.grip.matrixWorld);
+  function rod() { // the wire hand's rod: tip and direction, world (m) and model (mm); null if not ready
+    const r = rodReady(wireHand) ? rodWorld(wireHand) : null; if (!r) return null;
     mmInv.copy(mm.matrixWorld).invert();
-    return { s, tipW, tipM: tipW.clone().applyMatrix4(mmInv), dirM: dirW.transformDirection(mmInv) };
+    return { ...r, tipM: r.tipW.clone().applyMatrix4(mmInv), dirM: r.dirW.clone().transformDirection(mmInv) };
   }
+  const needRod = () => `Calibrate the ${wireHand.toUpperCase()} rod first (Calibrate rods)`;
 
   // ---------- box ----------
   const boxViz = new THREE.Group(); boxViz.visible = false; scene.add(boxViz);
@@ -110,7 +138,7 @@ export function setupMR(app) {
     showBox(); placeElbow();
   }
   function boxPoint(s) {
-    const r = rod(); if (!r) { say('Calibrate the rod tip first'); return; }
+    const r = rod(); if (!r) { say(rodReady(wireHand) ? 'Controller not seen: try again' : needRod()); return; }
     mr.corners.push(r.tipW.clone()); pulse(s, 0.6, 60);
     if (++mr.boxStep < 3) { say(`Rod tip on the ${CORNERS[mr.boxStep]} corner of the box top, press trigger`); return; }
     mr.boxStep = -1;
@@ -124,21 +152,17 @@ export function setupMR(app) {
     pulse(s, 1, 200); showBox(); placeElbow(); placeUI();
   }
 
-  // elbow in the box: lateral (LA) up, humerus (SH) along the box length, skin top on the cloth, then the fit nudges
+  // elbow in the box: lateral up, humerus along the box length, forearm towards you, skin top on the cloth, then the fit nudges.
+  // Left elbow: proximal = left end of the box; right elbow (mirrored): right end. Swap ends turns it half round.
   function placeElbow() {
     if (!mr.active) return;
     elbow.visible = !!box; if (!box) return;
-    const L = box.X.clone().multiplyScalar(fit.flip ? 1 : -1);  // proximal: left end of the box (Swap ends = right)
-    const Mw = new THREE.Matrix4().makeBasis(box.U, new THREE.Vector3().crossVectors(L, box.U), L);
-    const Mm = new THREE.Matrix4().makeBasis(LA, PO, SH).transpose();
-    const q = new THREE.Quaternion().setFromRotationMatrix(Mw.multiply(Mm))
-      .premultiply(new THREE.Quaternion().setFromAxisAngle(L, D2R(fit.tilt)))
-      .premultiply(new THREE.Quaternion().setFromAxisAngle(box.U, D2R(fit.yaw)));
+    const L0 = box.X.clone().multiplyScalar(fit.flip ? 1 : -1), P = new THREE.Vector3().crossVectors(L0, box.U);
+    const L = state.side === 'right' ? L0.clone().negate() : L0;
+    const nudges = new THREE.Quaternion().setFromAxisAngle(box.U, D2R(fit.yaw)).multiply(new THREE.Quaternion().setFromAxisAngle(L0, D2R(fit.tilt)));
     const isoW = box.C.clone().addScaledVector(box.U, (fit.y - topMm) / 1000)
       .addScaledVector(box.X, fit.x / 1000).addScaledVector(box.Z, fit.z / 1000);
-    elbow.quaternion.copy(q);
-    elbow.position.copy(isoW).sub(isoM.clone().applyQuaternion(q));
-    elbow.updateMatrixWorld(true);
+    poseElbow(elbow, { LA, PO, SH }, isoM, { U: box.U, P, L }, isoW, nudges);
   }
   const nudge = (k, d) => () => { fit[k] = k === 'flip' ? !fit.flip : +(fit[k] + d).toFixed(1); save(FIT_KEY, fit); placeElbow(); };
 
@@ -156,11 +180,30 @@ export function setupMR(app) {
   const done = id => () => { if (!$(id).disabled) { $(id).click(); mr.needOut = true; mr.err = ''; } };
   const leave = done('leave'), withdraw = done('withdraw');
 
+  // ---------- elbow side and wire hand ----------
+  function setWireHand(h) {
+    if (logic.active) { say('Leave or withdraw the wire first'); return; }
+    wireHand = calHand = h; mr.boxStep = -1; mr.needOut = false; mr.err = ''; save(HAND_KEY, h);
+    say(rodReady(h) ? `The ${h.toUpperCase()} controller now holds the wire` : `The ${h.toUpperCase()} rod is not calibrated yet: press Calibrate rods`);
+  }
+  function changeElbow() { // the wire goes to the other hand; wires in = ask first
+    if (logic.all().length && performance.now() - mr.sideAsk > 4000) { mr.sideAsk = performance.now(); say('This removes the wires (new case): press again'); return; }
+    mr.sideAsk = -1e9;
+    setSide(state.side === 'right' ? 'left' : 'right'); // also gives the wire to the other hand
+    placeElbow(); placeUI();
+  }
+  function setPage(p) {
+    for (const c of Object.values(cals)) if (c.isRecording()) c.reset(); // a half recording is not used
+    if (p !== 'tune') ft.update(0, false);
+    mr.boxStep = -1; mr.page = p; panel.setItems(pages[p]);
+  }
+  const pickRod = h => { if (cal().isRecording()) return; calHand = h; ft.select(h); };
+
   // ---------- panels ----------
   const btn = (x, y, w, h, label, onPress, extra = {}) => ({ type: 'button', x, y, w, h, label, onPress, size: 24, ...extra });
   const statusText = () => {
-    if (mr.msg && (calib.armed || calib.cap || mr.boxStep >= 0 || performance.now() < mr.msgUntil)) return mr.msg;
-    if (!rodT) return 'Calibrate the rod tip (rod in a dent, rotate 5 s)';
+    if (mr.msg && (mr.boxStep >= 0 || performance.now() < mr.msgUntil)) return mr.msg;
+    if (!rodReady(wireHand)) return needRod();
     if (!box) return 'Calibrate the box: rod tip on 3 corners of the box top';
     if (mr.err) return mr.err;
     if (mr.needOut && !logic.active) return 'Pull the rod out of the skin for the next wire';
@@ -171,60 +214,106 @@ export function setupMR(app) {
   };
   const fitText = () => `Fit: ${fit.x} / ${fit.z} / ${fit.y} mm · turn ${fit.yaw}° · tilt ${fit.tilt}°${fit.flip ? ' · ends swapped' : ''}`;
   const row = (y, h, defs) => defs.map(([label, f], i) => btn(20 + i * 88, y, 80, h, label, f, { size: 22 }));
-  const items = [
-    { type: 'label', x: 20, y: 56, w: 520, h: 30, size: 24, weight: 700, color: '#ffe08a', label: () => wrap(statusText(), 40)[0] },
-    { type: 'label', x: 20, y: 88, w: 520, h: 30, size: 24, weight: 700, color: '#ffe08a', label: () => wrap(statusText(), 40).slice(1).join(' ') },
-    { type: 'label', x: 20, y: 124, w: 520, h: 28, size: 22, label: () => `Wires ${logic.wires.length}/4 · passes ${logic.passes} · ${$('viewname').textContent} · shots ${state.shots}` },
-    btn(20, 162, 255, 56, 'Calibrate rod tip', () => { mr.boxStep = -1; calib.arm(); }, { active: () => calib.armed || !!calib.cap }),
-    btn(285, 162, 255, 56, () => (box ? 'Re-calibrate box' : 'Calibrate box'), () => {
-      calib.armed = false;
+  const T = (x, y, w, h, label, o = {}) => ({ type: 'label', x, y, w, h, label, size: 21, ...o });
+  const EXIT = { weight: 700, color: '#a31616', activeColor: '#c42020' };
+  const cap = h => (h === 'right' ? 'Right' : 'Left'), W = () => cap(wireHand), O = () => cap(otherHand(wireHand));
+  const face = h => (h === 'right' ? ['A', 'B'] : ['X', 'Y']);
+  const main = [
+    T(20, 56, 520, 30, () => wrap(statusText(), 40)[0], { size: 24, weight: 700, color: '#ffe08a' }),
+    T(20, 88, 520, 30, () => wrap(statusText(), 40).slice(1).join(' '), { size: 24, weight: 700, color: '#ffe08a' }),
+    T(20, 124, 520, 28, () => `Wires ${logic.wires.length}/4 · passes ${logic.passes} · ${$('viewname').textContent} · shots ${state.shots}`, { size: 22 }),
+    btn(20, 162, 255, 54, () => `Elbow: ${state.side.toUpperCase()}`, changeElbow, { color: '#2d4f80' }),
+    btn(285, 162, 255, 54, () => `Wire: ${wireHand.toUpperCase()} hand`, () => setWireHand(otherHand(wireHand)), { color: '#2d4f80' }),
+    btn(20, 226, 255, 54, 'Calibrate rods', () => { calHand = wireHand; ft.select(calHand); setPage('rod'); }),
+    btn(285, 226, 255, 54, () => (box ? 'Re-calibrate box' : 'Calibrate box'), () => {
       if (mr.boxStep >= 0) { mr.boxStep = -1; say('Box calibration cancelled'); return; }
-      if (!rodT) { say('Calibrate the rod tip first'); return; }
+      if (!rodReady(wireHand)) { say(needRod()); return; }
       mr.boxStep = 0; mr.corners = []; say(`Rod tip on the ${CORNERS[0]} corner of the box top, press trigger`);
     }, { active: () => mr.boxStep >= 0 }),
-    { type: 'slider', x: 30, y: 266, w: 500, h: 28, label: () => `Skin: ${$('skin').value} · ghost ${Math.round(state.ghost * 100)}% · left grip = ghost / full / off`,
+    { type: 'slider', x: 30, y: 326, w: 500, h: 28, label: () => `Skin: ${$('skin').value} · ghost ${Math.round(state.ghost * 100)}%`,
       value: () => state.ghost, onChange: x => { state.ghost = x; setSkin('ghost'); } },
-    btn(20, 314, 165, 52, 'Ulnar nerve', () => $('nerve').click(), { active: () => $('nerve').checked }),
-    btn(197, 314, 165, 52, () => `Wire ${state.wireMm.toFixed(1)} mm`, () => { $('wired').value = state.wireMm === 1.6 ? '2.0' : '1.6'; $('wired').dispatchEvent(new Event('change')); }),
-    btn(374, 314, 165, 52, 'Swap ends', nudge('flip')),
-    { type: 'label', x: 20, y: 384, w: 520, h: 26, size: 21, label: fitText },
-    ...row(414, 50, [['Left', nudge('x', -1)], ['Right', nudge('x', 1)], ['Back', nudge('z', -1)], ['Front', nudge('z', 1)], ['Down', nudge('y', -1)], ['Up', nudge('y', 1)]]),
-    ...row(472, 50, [['↺ 1°', nudge('yaw', 1)], ['↻ 1°', nudge('yaw', -1)], ['Tilt +', nudge('tilt', 1)], ['Tilt −', nudge('tilt', -1)]]),
-    btn(372, 472, 168, 50, 'Reset fit', () => { fit = { ...NO_FIT }; save(FIT_KEY, fit); placeElbow(); }, { size: 22 }),
-    ...['Right: trigger = drill · A = leave wire · B = withdraw', 'Left: X = shoot · Y = AP / lateral / oblique',
+    btn(20, 374, 165, 52, 'Ulnar nerve', () => $('nerve').click(), { active: () => $('nerve').checked }),
+    btn(197, 374, 165, 52, () => `Wire ${state.wireMm.toFixed(1)} mm`, () => { $('wired').value = state.wireMm === 1.6 ? '2.0' : '1.6'; $('wired').dispatchEvent(new Event('change')); }),
+    btn(374, 374, 165, 52, 'Swap ends', nudge('flip')),
+    T(20, 444, 520, 26, fitText),
+    ...row(474, 50, [['Left', nudge('x', -1)], ['Right', nudge('x', 1)], ['Back', nudge('z', -1)], ['Front', nudge('z', 1)], ['Down', nudge('y', -1)], ['Up', nudge('y', 1)]]),
+    ...row(532, 50, [['↺ 1°', nudge('yaw', 1)], ['↻ 1°', nudge('yaw', -1)], ['Tilt +', nudge('tilt', 1)], ['Tilt −', nudge('tilt', -1)]]),
+    btn(372, 532, 168, 50, 'Reset fit', () => { fit = { ...NO_FIT }; save(FIT_KEY, fit); placeElbow(); }, { size: 22 }),
+    ...[() => `${W()}: trigger = drill · ${face(wireHand)[0]} = leave wire · ${face(wireHand)[1]} = withdraw`,
+      () => `${O()}: ${face(otherHand(wireHand))[0]} = shoot · ${face(otherHand(wireHand))[1]} = AP / lateral / oblique`,
       'stick = oblique angle · grip = skin ghost / full / off', 'Rice = soft tissue only. Bone feel comes from', 'the buzz and the wire lock (line stays fixed).']
-      .map((label, i) => ({ type: 'label', x: 20, y: 540 + i * 28, w: 520, h: 28, size: 21, label })),
-    btn(20, 700, 520, 80, 'Exit MR', () => exit(), { size: 34, weight: 700, color: '#a31616', activeColor: '#c42020' }),
+      .map((label, i) => T(20, 600 + i * 28, 520, 28, label)),
+    btn(20, 770, 520, 74, 'Exit MR', () => exit(), { size: 34, ...EXIT }),
   ];
-  const panel = new Panel({ width: 0.56, height: 0.8, items, title: 'K-wire trainer · MR' });
+  // Rod page: the knee-tears calibration steps, for the RIGHT or the LEFT rod
+  const cv = () => cal().view(), rec = () => cal().isRecording();
+  const bottom = back => [btn(20, 770, 255, 74, '◂ Back', back), btn(285, 770, 255, 74, 'Exit MR', () => exit(), { size: 30, ...EXIT })];
+  const pickRow = y => ['right', 'left'].map((h, i) => btn(20 + i * 265, y, 255, 50, `${h.toUpperCase()} rod`, () => pickRod(h), { active: () => calHand === h, disabled: () => rec() && calHand !== h }));
+  const rodPage = [
+    ...pickRow(56),
+    T(20, 120, 520, 36, () => cv().title, { size: 27, weight: 700, color: '#ffffff' }),
+    T(20, 160, 520, 190, () => cv().text, { size: 22, wrap: true }),
+    T(20, 356, 520, 32, () => cv().live, { size: 22, color: () => cv().liveColor }),
+    T(20, 392, 520, 108, () => cv().result, { size: 21, wrap: true, color: () => cv().resultColor }),
+    btn(20, 508, 255, 56, () => cv().trig || '—', () => cal().trigger(), { disabled: () => !cv().trig }),
+    btn(285, 508, 255, 56, () => cv().a || '—', () => cal().next(), { disabled: () => !cv().a }),
+    btn(20, 574, 255, 52, 'Recalibrate', () => cal().recalibrate(), { disabled: rec }),
+    btn(285, 574, 255, 52, 'Wander test', () => cal().wanderTest(), { disabled: () => rec() || !rodReady(calHand) }),
+    T(20, 636, 520, 28, () => rodSummary('right'), { size: 20, color: COLORS.info }),
+    T(20, 664, 520, 28, () => rodSummary('left'), { size: 20, color: COLORS.info }),
+    btn(20, 702, 520, 54, () => `Fine-tune the ${calHand.toUpperCase()} rod on the real rod ▸`, () => { ft.select(calHand); setPage('tune'); }, { size: 22, disabled: () => rec() || !rodReady(calHand) }),
+    ...bottom(() => setPage('main')),
+  ];
+  // Fine-tune page (knee-tears): arrows and rings, on top of the calibration
+  const BG = { red: ['#c03030', '#4a2626'], green: ['#2a9a3a', '#24402a'], blue: ['#2f62c0', '#24304a'] };
+  const tunePage = [
+    T(20, 54, 520, 36, () => ft.title(), { size: 27, weight: 700, color: '#ffffff' }),
+    T(20, 94, 520, 200, () => 'Hold the real rod still, in view. The bright copy = the virtual rod.\n' + ft.help(), { size: 17, wrap: true, lineHeight: 21, color: '#8fb0b8' }),
+    T(20, 300, 520, 28, 'MOVE the tip along the bright arrow:', { size: 19, color: '#ffffff' }),
+    ...MOVES.map((id, i) => btn(20 + i * 133, 332, 128, 50, () => `${ft.mv === id ? '▶ ' : ''}${MOVE_LABEL[id]}`, () => ft.setMove(id), { color: () => BG[id][ft.mv === id ? 0 : 1], size: 17 })),
+    btn(422, 332, 56, 50, '−', () => ft.move(-1), { size: 26 }), btn(484, 332, 56, 50, '+', () => ft.move(+1), { size: 26 }),
+    T(20, 392, 520, 28, () => `TURN round the white ring (+ = hand end ${ft.tr === 'red' ? 'up' : 'right'}):`, { size: 18, color: '#ffffff' }),
+    ...TURNS.map((id, i) => btn(20 + i * 200, 424, 194, 50, () => `${ft.tr === id ? '▶ ' : ''}${TURN_LABEL[id]}`, () => ft.setTurn(id), { color: () => BG[id][ft.tr === id ? 0 : 1], size: 18 })),
+    btn(422, 424, 56, 50, '−', () => ft.turn(-1), { size: 26 }), btn(484, 424, 56, 50, '+', () => ft.turn(+1), { size: 26 }),
+    btn(20, 490, 170, 52, () => ft.stepText(), () => ft.toggleCoarse(), { active: () => ft.coarse, size: 18 }),
+    btn(195, 490, 170, 52, 'Undo', () => ft.undoLast(), { disabled: () => !ft.undo.length, size: 21 }),
+    btn(370, 490, 170, 52, 'Reset to calib.', () => ft.reset(), { size: 20 }),
+    T(20, 556, 520, 54, () => ft.summary(), { size: 19, wrap: true, color: COLORS.good, lineHeight: 24 }),
+    T(20, 614, 520, 54, () => ft.msg, { size: 18, wrap: true, color: '#ffe08a', lineHeight: 22 }),
+    T(20, 676, 520, 84, 'A new tip calibration clears the shift, a new direction calibration clears the turn.', { size: 17, wrap: true, color: '#8fb0b8', lineHeight: 21 }),
+    ...bottom(() => setPage('rod')),
+  ];
+  const pages = { main, rod: rodPage, tune: tunePage };
+  const panel = new Panel({ width: 0.56, height: 0.86, items: main, title: 'K-wire trainer · MR' });
   const wrist = new Panel({ width: 0.12, height: 0.05, items: [btn(4, 4, 112, 42, 'Exit MR', () => exit(), { size: 22, weight: 700, color: '#a31616' })] });
-  wrist.mesh.position.set(0, 0.04, 0.07); wrist.mesh.rotation.x = -1.0; // on the left controller, facing the eyes
+  wrist.mesh.position.set(0, 0.04, 0.07); wrist.mesh.rotation.x = -1.0; // on the hand without the wire, facing the eyes
   const ui = new THREE.Group(); ui.add(panel.mesh); ui.visible = false; scene.add(ui);
-  const panels = s => (s === left() ? [panel] : [panel, wrist]).filter(p => p.mesh.parent).map(p => p.mesh);
+  const panels = s => (s.grip === wrist.mesh.parent ? [panel] : [panel, wrist]).filter(p => p.mesh.parent).map(p => p.mesh);
 
-  function placeUI() { // panel left of the box, monitor behind it, both facing the trainee
+  function placeUI() { // panel beside the proximal end of the box (away from the wire hand), monitor behind it, both facing the trainee
+    const right = state.side === 'right';
     camera.updateMatrixWorld();
     const head = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
     if (box) {
       const eye = box.C.clone().addScaledVector(box.Z, box.depth / 2 + 0.35).addScaledVector(box.U, 0.55);
-      panel.mesh.position.copy(box.c[0]).addScaledVector(box.X, -0.32).addScaledVector(box.U, 0.32);
+      panel.mesh.position.copy(box.c[0]).addScaledVector(box.X, right ? box.len + 0.32 : -0.32).addScaledVector(box.U, 0.32);
       monitor.root.position.copy(box.C).addScaledVector(box.Z, -box.depth / 2 - 0.25).addScaledVector(box.U, 0.42);
       panel.mesh.lookAt(eye); monitor.root.lookAt(eye);
     } else {
       const fwd = camera.getWorldDirection(new THREE.Vector3()); fwd.y = 0; fwd.normalize();
       const side = new THREE.Vector3(-fwd.z, 0, fwd.x);
-      panel.mesh.position.copy(head).addScaledVector(fwd, 0.55).addScaledVector(side, -0.3).add(new THREE.Vector3(0, -0.2, 0));
-      monitor.root.position.copy(head).addScaledVector(fwd, 1.1).addScaledVector(side, 0.25);
+      panel.mesh.position.copy(head).addScaledVector(fwd, 0.55).addScaledVector(side, right ? 0.3 : -0.3).add(new THREE.Vector3(0, -0.2, 0));
+      monitor.root.position.copy(head).addScaledVector(fwd, 1.1).addScaledVector(side, right ? -0.25 : 0.25);
       panel.mesh.lookAt(head); monitor.root.lookAt(head);
     }
   }
 
   const ray = new THREE.Raycaster(); ray.far = 3;
   function updateRays() {
-    const busy = !!logic.active; // rod in the skin: the right trigger drills, it does not press buttons
+    const busy = mr.page === 'main' && logic.active ? wireC() : rec() ? hand(calHand) : null; // this trigger drills / stops the recording: no buttons
     for (const s of ctrls) {
       let h = null;
-      if (s.source && !(busy && s === right())) {
+      if (s.source && s !== busy) {
         s.ctrl.updateMatrixWorld();
         ray.ray.origin.setFromMatrixPosition(s.ctrl.matrixWorld);
         ray.ray.direction.set(0, 0, -1).transformDirection(s.ctrl.matrixWorld);
@@ -239,9 +328,8 @@ export function setupMR(app) {
   function onSelect(s) {
     if (!mr.active) return;
     if (s.hit) { s.hit.panel.pointerDown(s.i, s.hit.uv); return; }
-    if (s !== right()) return;
-    if (calib.armed) { calib.start(s); return; }
-    if (mr.boxStep >= 0) boxPoint(s);
+    if (mr.page === 'rod') { if (s === hand(calHand)) cal().trigger(); return; }
+    if (mr.page === 'main' && s === wireC() && mr.boxStep >= 0) boxPoint(s);
   }
 
   // ---------- the wire follows the rod ----------
@@ -253,7 +341,7 @@ export function setupMR(app) {
     return Math.sqrt(best);
   };
   function trackWire(dt, now) {
-    const r = rod(); if (!r || !box || calib.armed || calib.cap || mr.boxStep >= 0) return;
+    const r = rod(); if (!r || !box || mr.page !== 'main' || mr.boxStep >= 0) return;
     const R = r.s; let w = logic.active, rodDepth = 0, changed = false;
     if (w?.locked) {
       logic.aim(r.dirM, r.tipM);
@@ -287,7 +375,7 @@ export function setupMR(app) {
       }
     } else mr.drillAcc = 0;
 
-    // haptics (right controller)
+    // haptics (wire hand)
     const key = logic.active ? logic.state().key : 'none';
     if (key !== mr.key) {
       if (key === 'cortex') pulse(R, 0.8, 70);                                          // cortex contact
@@ -310,16 +398,13 @@ export function setupMR(app) {
   }
   function exit() { renderer.xr.getSession()?.end(); }
   renderer.xr.addEventListener('sessionstart', () => {
-    Object.assign(saved, { pos: elbow.position.clone(), quat: elbow.quaternion.clone(), mon: monitor.root.position.clone(),
-      monQ: monitor.root.quaternion.clone(), cam: camera.position.clone(), camQ: camera.quaternion.clone(), bg: scene.background });
-    mr.active = true; mr.frames = 0; mr.msg = ''; mr.drawn = ''; scene.background = null;
-    ui.visible = true; loadBox(); loadRod();
+    Object.assign(saved, { cam: camera.position.clone(), camQ: camera.quaternion.clone(), bg: scene.background });
+    mr.active = true; mr.frames = 0; mr.msg = ''; scene.background = null; calHand = wireHand; ft.select(wireHand);
+    ui.visible = true; loadBox(); setPage(rodReady(wireHand) ? 'main' : 'rod');
   });
   renderer.xr.addEventListener('sessionend', () => {
-    mr.active = false; calib.armed = false; calib.cap = null; mr.boxStep = -1;
-    elbow.position.copy(saved.pos); elbow.quaternion.copy(saved.quat); elbow.visible = true;
-    monitor.root.position.copy(saved.mon); monitor.root.quaternion.copy(saved.monQ);
-    camera.position.copy(saved.cam); camera.quaternion.copy(saved.camQ);
+    mr.active = false; setPage('main'); elbow.visible = true;
+    camera.position.copy(saved.cam); camera.quaternion.copy(saved.camQ); onTable();
     scene.background = saved.bg; ui.visible = false; boxViz.visible = false;
     dispatchEvent(new Event('resize')); refreshUI();
   });
@@ -332,23 +417,26 @@ export function setupMR(app) {
   function frame() {
     const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
     if (++mr.frames === 3) placeUI(); // the head pose is known after the first XR frames
-    const L = left(), R = right();
-    if (L && !wrist.mesh.parent) L.grip.add(wrist.mesh);
-    if (L) {
-      if (pressed(L, 4)) $('shoot').click();
-      if (pressed(L, 5)) cycleView();
-      if (pressed(L, 1)) setSkin(SKIN[(SKIN.indexOf($('skin').value) + 1) % 3]);
-      const sx = L.source.gamepad?.axes[2] ?? 0;
-      if (Math.abs(sx) > 0.6) { if (now - (L.stickT || 0) > 300) { L.stickT = now; stepObl(Math.sign(sx)); } } else L.stickT = 0;
-    }
-    if (R) { if (pressed(R, 4)) leave(); if (pressed(R, 5)) withdraw(); }
-    calib.update(dt);
+    ctrls.forEach(readButtons);
+    const R = wireC(), L = otherC();
+    if (L && wrist.mesh.parent !== L.grip) L.grip.add(wrist.mesh);
+    if (mr.page === 'main') {
+      if (L) {
+        if (L.edge[4]) $('shoot').click();
+        if (L.edge[5]) cycleView();
+        if (L.edge[1]) setSkin(SKIN[(SKIN.indexOf($('skin').value) + 1) % 3]);
+        const sx = L.source.gamepad?.axes[2] ?? 0;
+        if (Math.abs(sx) > 0.6) { if (now - (L.stickT || 0) > 300) { L.stickT = now; stepObl(Math.sign(sx)); } } else L.stickT = 0;
+      }
+      if (R) { if (R.edge[4]) leave(); if (R.edge[5]) withdraw(); }
+    } else if (mr.page === 'rod' && hand(calHand)?.edge[4]) cal().next();
+    cal().update(now / 1000);
     updateRays();
+    ft.update(dt, mr.page === 'tune');
+    drawRods();
     trackWire(dt, now);
-    const text = [statusText(), fitText(), $('viewname').textContent, state.shots, logic.wires.length, logic.passes, state.wireMm, state.ghost,
-      $('skin').value, $('nerve').checked, calib.armed, mr.boxStep, !!box].join('|');
-    if (text !== mr.drawn) { mr.drawn = text; panel.draw(); }
+    panel.draw(); // redraws only when something shown has changed
   }
 
-  return { get active() { return mr.active; }, frame, start, exit, debug: { mr, ctrls, calib, panel, wrist, get box() { return box; }, fit: () => fit, topMm } };
+  return { get active() { return mr.active; }, frame, start, exit, sideChanged: () => setWireHand(handFor(state.side)), debug: { mr, ctrls, cals, rods, ft, panel, pages, wrist, setPage, get wireHand() { return wireHand; }, get calHand() { return calHand; }, get box() { return box; }, fit: () => fit, topMm } };
 }

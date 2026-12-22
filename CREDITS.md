@@ -26,4 +26,5 @@ See SPEC.md, "References".
 ## Software
 - three.js r176 (MIT), `public/lib/three/`.
 - three-mesh-bvh 0.10.1 (MIT, Garrett Johnson), `public/lib/three-mesh-bvh/`: fast ray tests for the K-wire logic (phase 4).
-- From the owner's repo hakak01/hip-fracture-vr: `js/panel.js` (unchanged), `js/calib.js` (2 mm limit), `js/monitor.js` (adapted).
+- From the owner's repo hakak01/hip-fracture-vr: `js/monitor.js` (adapted).
+- From the owner's repo hakak01/knee-tears: `js/calibmath.js`, `js/finetunemath.js` (unchanged), `js/calibration.js`, `js/finetune.js`, `js/panel.js` (adapted).

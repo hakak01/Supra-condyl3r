@@ -51,11 +51,19 @@ Checked: code read; run in a test browser and the Quest 3 emulator (IWER); 1,369
 2 Medial wire at 130 deg gets a green nerve light if > 3 mm away (165 of 236 test wires); SPEC says flag it (score.js:111-112).
 3 Three wires holding only 7-9 mm of the proximal fragment score all green (score.js:7, 24). Owner to set the minimum.
 4 Bones visible through the skin by default (ghost), so X-rays are not needed; score does not record it (index.html:60).
-5 MR: rod 25 mm beside the controller centre, 200 mm long = wire 7 deg off; wrist roll of 45 deg = false "bending" (xrmode.js:84).
+5 (FIXED, see last section) MR: rod 25 mm beside the controller centre, 200 mm long = wire 7 deg off; wrist roll of 45 deg = false "bending" (xrmode.js:84).
 6 MR: re-centring (Meta button) moves the arm off the box, no warning (no reference-space 'reset' listener).
 7 MR: a left-in wire cannot be removed, even one never in bone, and it counts as a wire (wire.js:140, score.js:67); no score/reset in MR.
-8 Rod calibration accepts rocking in one line only: tip ~50 mm wrong while showing 1.2 mm; full circle is fine (calib.js:85).
+8 (FIXED, see last section) Rod calibration accepts rocking in one line only: tip ~50 mm wrong while showing 1.2 mm; full circle is fine (calib.js:85).
 9 Phone: upright, wire box covers the tap area (28% free at 390x664, 7% at 360x640); sideways, it hides AP / LATERAL / SHOOT (index.html:30, main.js:276).
 10 Space bar dead after moving a slider, and adds shots on the score page; D key does not stop at the near cortex; Start again keeps the old X-ray (main.js:225-226, 261).
 11 SPEC 0 flexion setting (90-140 deg) not built. The app is only on this branch; main is old.
 Next: owner chooses what to fix.
+
+## Knee-tears calibration + right elbow (owner request)
+Done: rod calibration as in knee-tears (maths files identical): step 1 tip, step 2 direction (twist in a short tube), wander test, fine-tune page. New files: rods.js, calibration.js, calibmath.js, finetune.js, finetunemath.js; panel.js from knee-tears; old calib.js removed.
+Each controller has its own saved calibration. MR panel: "Elbow: LEFT/RIGHT", "Wire: RIGHT/LEFT hand", "Calibrate rods". Left elbow = right controller, right elbow = left controller (automatic; the Wire button overrides). A/B and X/Y jobs, buzzes, wrist Exit and panel side follow the hand.
+Right elbow = left model mirrored (carm.js poseElbow, X-ray flipped, letter R); wire logic and score unchanged. Also on the web page: More settings > Elbow. Changing the elbow = new case (asks first if wires are in).
+Test (Quest emulator, each hand): both calibration steps on a skewed rod, box, full wire with +-45 deg wrist roll, buttons, fine-tune, exit: all pass. Left elbow gives the same wire and score as before.
+Owner: calibrate both rods once (the old tip-only calibration is not used). The saved box stays. Needs a short snug tube for step 2.
+Not tested on the real headset. Tip limit is now knee-tears' (over 3 mm "poor", over 5 mm refused), before it was 2 mm.

@@ -261,6 +261,15 @@ export class DRR {
   /** Re-run the image processing on both screens (e.g. after Invert). */
   reprocess() { for (const v of ['live', 'saved']) this.process(v); }
 
+  /** Black screens (another elbow: the old images do not belong to it). */
+  clear() {
+    this.job = null;
+    for (const v of ['live', 'saved']) {
+      this.shots[v].has = false;
+      const g = this.canvases[v].getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, SIZE, SIZE);
+    }
+  }
+
   process(view) {
     const sh = this.shots[view];
     if (!sh.has) return;

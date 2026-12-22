@@ -17,8 +17,9 @@ export function viewFrame(flexionAxisDir) {
   return { lat, post };
 }
 
-/** returns {src, det, U, V, dir} for the DRR. iso = Vector3 (m). */
-export function viewGeom(a, iso, frame) {
+/** returns {src, det, U, V, dir} for the DRR. iso = Vector3 (m). mirror = right elbow: the left model seen mirrored, so the
+ *  image is flipped left-right (lateral on the left on AP). */
+export function viewGeom(a, iso, frame, mirror = false) {
   const r = THREE.MathUtils.degToRad(a);
   const dir = frame.post.clone().multiplyScalar(Math.cos(r)).addScaledVector(frame.lat, -Math.sin(r)); // tube -> detector
   const up = new THREE.Vector3(0, 0, 1);                          // proximal humerus at the top of the image
@@ -27,7 +28,7 @@ export function viewGeom(a, iso, frame) {
     dir,
     src: iso.clone().addScaledVector(dir, -SOD),
     det: iso.clone().addScaledVector(dir, SID - SOD),
-    U: right.multiplyScalar(DET_R),
+    U: right.multiplyScalar(mirror ? -DET_R : DET_R),
     V: up.multiplyScalar(DET_R),
   };
 }
@@ -36,4 +37,17 @@ export function viewLabel(a) {
   if (a === 90) return 'LATERAL';
   if (a === 0) return 'AP';
   return `OBL ${a > 0 ? '+' : ''}${a}° (tube ${a > 0 ? 'lat' : 'med'})`;
+}
+
+/** Turn / mirror the elbow group so that lateral (LA) points along room U, posterior (PO) along P and proximal (SH) along L, with the
+ *  isocentre at `at` (m). A right elbow is the LEFT model mirrored: L then points the other way and the group gets scale x = -1.
+ *  All wire logic works in the model frame, so it needs no change. extra = small room turn put on top (fit nudges). */
+export function poseElbow(elbow, { LA, PO, SH }, iso, { U, P, L }, at, extra = null) {
+  const A = new THREE.Matrix4().makeBasis(U, P, L).multiply(new THREE.Matrix4().makeBasis(LA, PO, SH).transpose());
+  const m = A.determinant() < 0 ? -1 : 1;
+  elbow.scale.set(m, 1, 1);
+  elbow.quaternion.setFromRotationMatrix(A.scale(elbow.scale));
+  if (extra) elbow.quaternion.premultiply(extra);
+  elbow.position.copy(at).sub(iso.clone().multiply(elbow.scale).applyQuaternion(elbow.quaternion));
+  elbow.updateMatrixWorld(true);
 }

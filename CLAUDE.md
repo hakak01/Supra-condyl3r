@@ -4,7 +4,7 @@ Owner: orthopaedic surgeon, no programming background. Explain only in plain Eng
 
 ## Project
 Mixed-reality (Meta Quest 3, WebXR passthrough) trainer for lateral-entry K-wire pinning of a REDUCED Gartland III posteromedial paediatric supracondylar humerus fracture.
-Physical prop: a cardboard box filled with raw rice, cloth stretched over the top = the lateral skin. A rod taped to the right controller = the K-wire.
+Physical prop: a cardboard box filled with raw rice, cloth stretched over the top = the lateral skin. A rod taped to a controller = the K-wire (right controller for a left elbow, left controller for a right elbow).
 Full spec: SPEC.md. Status: PROGRESS.md.
 
 ## Token rules (strict)

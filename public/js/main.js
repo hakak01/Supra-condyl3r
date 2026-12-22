@@ -5,7 +5,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRR } from './drr.js';
 import { Monitor } from './monitor.js';
-import { viewGeom, viewLabel, viewFrame } from './carm.js';
+import { viewGeom, viewLabel, viewFrame, poseElbow } from './carm.js';
 import { RayModel, WireLogic, MAX_WIRES } from './wire.js';
 import { scoreConstruct } from './score.js';
 import { setupMR } from './xrmode.js';
@@ -24,7 +24,9 @@ async function gunzip(buf) {
   return gunzipSync(new Uint8Array(buf));
 }
 
-const state = { view: 0, obl: 0, shots: 0, wireMm: 1.6, apAng: 35, latAng: 0, ghost: 0.25 };
+const state = { view: 0, obl: 0, shots: 0, wireMm: 1.6, apAng: 35, latAng: 0, ghost: 0.25, side: 'left' };
+try { if (localStorage.getItem('supracondylar.side') === 'right') state.side = 'right'; } catch (e) { /* private mode */ }
+const isRight = () => state.side === 'right'; // right elbow = the left model mirrored (carm.js poseElbow)
 const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // ---------- scene ----------
@@ -85,16 +87,15 @@ async function main() {
 
   const iso = new THREE.Vector3().fromArray(hdr.isocentreMm).multiplyScalar(0.001);
   const frame = viewFrame(rig.flexionAxis.direction);
-  { // on the side table as in the rice box (xrmode.js): lateral side up, humerus along the table (proximal = left), posterior away
-    const sh = new THREE.Vector3().fromArray(hdr.humeralAxis).normalize();
-    const la = new THREE.Vector3().fromArray(rig.flexionAxis.direction); la.addScaledVector(sh, -la.dot(sh)).normalize();
-    const Mm = new THREE.Matrix4().makeBasis(la, new THREE.Vector3().crossVectors(sh, la), sh).transpose();
-    const Mw = new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, -1), new THREE.Vector3(-1, 0, 0));
-    elbow.quaternion.setFromRotationMatrix(Mw.multiply(Mm));
-  }
-  elbow.position.set(0, 1.0, 0).sub(iso.clone().applyQuaternion(elbow.quaternion));
+  const SH = new THREE.Vector3().fromArray(hdr.humeralAxis).normalize();
+  const LA = new THREE.Vector3().fromArray(rig.flexionAxis.direction); LA.addScaledVector(SH, -LA.dot(SH)).normalize();
+  const PO = new THREE.Vector3().crossVectors(SH, LA);
+  // on the side table as in the rice box (xrmode.js): lateral side up, posterior away from you, humerus along the table
+  // (proximal = left for a left elbow, right for a right elbow)
+  const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+  const onTable = right => poseElbow(elbow, { LA, PO, SH }, iso, { U: V3(0, 1, 0), P: V3(0, 0, -1), L: V3(right ? 1 : -1, 0, 0) }, V3(0, 1, 0));
+  onTable(false);
   controls.target.set(0.03, 1.0, 0); // isocentre (between the epicondyles)
-  elbow.updateMatrixWorld(true);
   const room = makeRoom(new THREE.Box3().setFromObject(meshes.skin, true), 0.2); // floor + side table (hidden in MR: real box)
   scene.add(room);
   const carmModel = new CArmModel(); // turns about the humerus with the view (AP / oblique / lateral)
@@ -104,10 +105,7 @@ async function main() {
 
   // ---------- C-arm ----------
   const drr = new DRR(renderer, vol, hdr);
-  drr.sideLetter = rig.side === 'left' ? 'L' : 'R';
   const monitor = new Monitor(drr.canvases);
-  monitor.root.position.set(-0.3, 1.45, -0.75);
-  monitor.root.lookAt(camera.position.x, 1.25, camera.position.z);
   scene.add(monitor.root);
   $('live').appendChild(drr.canvases.live);
   drr.onImage = () => { monitor.imageUpdated(); $('busy').textContent = ''; };
@@ -139,9 +137,6 @@ async function main() {
   const sideOf = w => (w.entry.clone().sub(ctx.iso).dot(ctx.lat) >= 0 ? 'lateral' : 'medial');
 
   // slider angles = wire angle to the humeral shaft as seen on the AP image (+ medial) and on the lateral image (+ posterior)
-  const SH = new THREE.Vector3().fromArray(hdr.humeralAxis).normalize();
-  const LA = new THREE.Vector3().fromArray(rig.flexionAxis.direction); LA.addScaledVector(SH, -LA.dot(SH)).normalize();
-  const PO = new THREE.Vector3().crossVectors(SH, LA);
   const D2R = THREE.MathUtils.degToRad, R2D = THREE.MathUtils.radToDeg;
   const sliderDir = () => SH.clone().addScaledVector(LA, -Math.tan(D2R(state.apAng))).addScaledVector(PO, Math.tan(D2R(state.latAng))).normalize();
   const setSliders = d => {
@@ -198,7 +193,7 @@ async function main() {
 
   const angle = () => (state.view === 90 ? 90 : state.obl);
   function updateBeam() {
-    const g = viewGeom(angle(), iso, frame);
+    const g = viewGeom(angle(), iso, frame, isRight());
     beamGeo.setFromPoints([g.src.clone().lerp(iso, 0.75), g.det.clone().lerp(iso, 0.4)]);
     $('viewname').textContent = viewLabel(angle());
   }
@@ -208,7 +203,7 @@ async function main() {
     $('shots').textContent = state.shots;
     $('busy').textContent = '☢';
     const wires = logic.all().map(w => ({ a: w.hub.multiplyScalar(0.001), b: w.tip.multiplyScalar(0.001), r: w.diam / 2000 })); // mm -> m
-    drr.shoot(viewGeom(angle(), iso, frame), wires, { label: viewLabel(angle()), count: state.shots });
+    drr.shoot(viewGeom(angle(), iso, frame, isRight()), wires, { label: viewLabel(angle()), count: state.shots });
   }
 
   // ---------- controls ----------
@@ -258,10 +253,34 @@ async function main() {
       + '<div><button id="sclose">Back to the case</button><button id="sreset">Start again</button></div>';
     el.hidden = false; refreshUI();
     $('sclose').onclick = () => { el.hidden = true; };
-    $('sreset').onclick = () => {
-      logic.wires = []; logic.active = null; logic.passes = 0; logic.bending = null;
-      state.shots = 0; $('shots').textContent = 0; el.hidden = true; refreshUI();
-    };
+    $('sreset').onclick = () => { newCase(); el.hidden = true; };
+  };
+  function newCase() {
+    logic.wires = []; logic.active = null; logic.passes = 0; logic.bending = null;
+    state.shots = 0; $('shots').textContent = 0; refreshUI();
+  }
+  // left / right elbow. Desktop view: table, camera and monitor are mirrored with it (the headset has its own places)
+  let viewSide = 'left';
+  function mirrorView() {
+    const s = isRight() ? -1 : 1;
+    if (viewSide !== state.side) { viewSide = state.side; camera.position.x *= -1; controls.target.x *= -1; }
+    monitor.root.position.set(-0.3 * s, 1.45, -0.75); monitor.root.lookAt(-0.1 * s, 1.25, 0.52);
+  }
+  function showSide() {
+    drr.sideLetter = isRight() ? 'R' : 'L'; room.scale.x = isRight() ? -1 : 1; $('side').value = state.side;
+    if (!mr.active) { onTable(isRight()); mirrorView(); }
+    updateBeam();
+  }
+  function setSide(side) { // another elbow = a new case
+    if (side === state.side) return;
+    state.side = side;
+    try { localStorage.setItem('supracondylar.side', side); } catch (e) { /* private mode */ }
+    newCase(); drr.clear(); monitor.imageUpdated(); $('busy').textContent = '';
+    showSide(); mr.sideChanged();
+  }
+  $('side').onchange = e => {
+    if (logic.all().length && !confirm('Change the elbow? The wires will be removed (new case).')) { e.target.value = state.side; return; }
+    setSide(e.target.value);
   };
   // contrast tuning (to match real paediatric C-arm images by eye)
   const tune = (id, set) => { $(id).oninput = e => { set(+e.target.value); drr.reprocess(); monitor.imageUpdated(); }; };
@@ -274,7 +293,9 @@ async function main() {
   tune('gamma', v => { drr.params.gamma = v; });
   setSliders(sliderDir()); refreshUI(); setView(0);
   if (innerWidth < 600) $('more').open = false; // phone: leave room to tap the arm
-  const mr = setupMR({ renderer, scene, camera, elbow, mm, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $ });
+  const mr = setupMR({ renderer, scene, camera, elbow, mm, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $,
+    setSide, onTable: () => { onTable(isRight()); mirrorView(); } });
+  showSide();
   if (location.search.includes('debug')) window.trainer = { logic, ctx, camera, mm, rig, state, sliderDir, mr }; // for automated tests
   $('loading').remove();
 
@@ -285,7 +306,7 @@ async function main() {
     if (mr.active) mr.frame(); else controls.update();
     const dt = Math.min(clock.getDelta(), 0.1);
     shownA += THREE.MathUtils.clamp(angle() - shownA, -120 * dt, 120 * dt);
-    carmModel.follow(elbow, iso, viewGeom(shownA, iso, frame));
+    carmModel.follow(elbow, iso, viewGeom(shownA, iso, frame, isRight()));
     renderer.render(scene, camera);
   });
 }

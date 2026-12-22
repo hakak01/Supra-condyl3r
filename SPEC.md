@@ -63,6 +63,7 @@ Score panel (shown on "Finish"), each item with a one-line reason:
   step 1 tip (tip in a dent, swing in a cone ~10 s), step 2 direction (rod in a short still tube, twist ~10 s), wander test, fine-tune page. Same limits as knee-tears.
 - Wire hand: right controller for a left elbow, left controller for a right elbow (changes with the Elbow button; can also be set by hand). The other hand does the C-arm and view.
 - Box calibration: touch the rod tip to 3 marked points on the box top (front-left corner, front-right corner, back-left corner). Build the box frame from these. Save in localStorage. "Re-calibrate box" button.
+  Any order works (front = the side where the trainee stands). Own page: numbered dots, "Undo last corner", Cancel; arm, C-arm and monitor hidden; the rod hand's trigger only records corners. The size is information only.
 - Placement: the virtual elbow sits inside the box, lateral side UP, so the lateral skin surface lies exactly on the cloth top. Humerus long axis along the box length (proximal = left end for a left elbow, right end for a right elbow). Small nudge controls (±1 mm, ±1°) for fine fit.
 - The skin can be shown, faded (slider) or hidden to see bones, wires and the ulnar nerve.
 - Controls: wire hand: trigger = drill; A (left hand: X) = leave wire; B (Y) = withdraw. Other hand: X (A) = shoot C-arm; Y (B) = switch view (AP / lateral / oblique); thumbstick = oblique angle; grip = show/hide skin.

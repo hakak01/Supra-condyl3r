@@ -67,3 +67,11 @@ Right elbow = left model mirrored (carm.js poseElbow, X-ray flipped, letter R); 
 Test (Quest emulator, each hand): both calibration steps on a skewed rod, box, full wire with +-45 deg wrist roll, buttons, fine-tune, exit: all pass. Left elbow gives the same wire and score as before.
 Owner: calibrate both rods once (the old tip-only calibration is not used). The saved box stays. Needs a short snug tube for step 2.
 Not tested on the real headset. Tip limit is now knee-tears' (over 3 mm "poor", over 5 mm refused), before it was 2 mm.
+
+## Box calibration repaired (owner request)
+Found: the floating menu stood in front of the box and caught the trigger press (back-left corner: every press lost when seated), once even "Exit MR".
+Done: new Box page in xrmode.js + js/boxmath.js. (1) menu moves away, rod trigger ignores it, arm / C-arm / monitor hidden while calibrating; (2) corners in any order, front = where you stand; (3) numbered dots, Undo last corner (B, left hand Y), Cancel (A / X); (4) same corner twice (< 5 cm) refused at once, clear reasons; (5) boxes from about 5 cm accepted, size only shown.
+Saved box format unchanged: an old saved box still loads.
+Test (Quest emulator): 225/225 corner presses recorded (5 seat/table set-ups, 15 rod angles; before, 51 of 288 were lost in a similar test); 24/24 orders give the same box; right elbow + left controller, undo, cancel, re-calibrate, exit, wire start in the box: pass.
+Limits: a very small box (12 x 10 cm) with 3 cm errors is refused about 1 time in 8. Standing at a box corner (45 deg) with a wrong order can turn the arm: use Re-calibrate box.
+Next: owner tests on the real Quest 3. Still open: review points 1-4, 6, 7, 9-11 above.

@@ -37,13 +37,15 @@ Steps:
 - Tuning: owner may put real paediatric C-arm images in docs/private/ (not in git). Match contrast by eye; do not copy them into the app.
 
 ## 3. Phase 3 — Wire logic + scoring (test on phone/desktop first, no headset)
-Test mode (non-XR): tap an entry point on the skin, then two sliders (direction angles) and a "drill" button that advances the wire in 1 mm steps. Shows the same C-arm and score.
+Test mode (non-XR): tap an entry point on the skin, then two sliders (direction angles) and "drill" / "back" buttons that move the wire in / out in 1 mm steps. Shows the same C-arm and score.
 
 Wire behaviour:
 - K-wire diameter: 1.6 mm default; 2.0 mm option (BOAST recommends 2 mm).
-- States: outside → in soft tissue → near cortex hit → drilling (advances only while trigger held) → far cortex exit → stop/leave.
-- Once the tip is in bone the wire line is LOCKED. If the rod moves off the line by >3 mm or >5°, show "wire bending" in red and do not move the wire.
-- "Leave wire" keeps it in place; "Withdraw" removes it fully (counts as a pass).
+- States: outside → in soft tissue → near cortex hit → starting hole (first 3 mm of bone) → drilling (advances only while trigger held) → far cortex exit → stop/leave.
+- On the bone surface and in the first 3 mm of bone the wire still follows the hand (owner request). From 3 mm in bone the wire line is LOCKED.
+- Locked wire: the trigger alone moves it forward, the hand need not push (owner request). If the rod moves off the line by >3 mm or >5°, show "wire bending" in red: a warning only, the wire keeps its line and can still go forward or back.
+- "Back" (held) moves the wire backwards along its line (owner request). Out of the near cortex = free again, counts as a pass; held on to the skin = wire removed (in MR).
+- "Leave wire" keeps it in place; "Withdraw" (web page) removes it fully (counts as a pass if it was locked in bone).
 - Max 4 wires.
 
 Score panel (shown on "Finish"), each item with a one-line reason:
@@ -67,7 +69,7 @@ Score panel (shown on "Finish"), each item with a one-line reason:
 - Placement: the virtual elbow sits inside the box, lateral side UP, fully in the box: the lateral skin lies 20 mm under the cloth (less in a low box: then the arm is half-way down). Humerus long axis along the box length (proximal = left end for a left elbow, right end for a right elbow). Small nudge controls (±1 mm, ±1°) for fine fit.
 - Position option (owner request, web page and MR): "Lateral side up" (above, default) or "AP": front of the elbow to the ceiling, as in theatre. In AP the arm lies half-way down INSIDE the box (owner request), its lateral skin 20 mm behind the front side, lateral side towards the trainee, proximal = right end for a left elbow, left end for a right elbow. The wire goes in through the front side of the box, so the real box needs a cloth-covered opening there. Own fit nudges. Wires, X-rays and score do not change with the position.
 - The skin can be shown, faded (slider) or hidden to see bones, wires and the ulnar nerve.
-- Controls: wire hand: trigger = drill; A (left hand: X) = leave wire; B (Y) = withdraw. Other hand: X (A) = shoot C-arm; Y (B) = switch view (AP / lateral / oblique); thumbstick = oblique angle; grip = show/hide skin.
+- Controls: wire hand: trigger = forward; B (left hand: Y) held = backward, to the end = wire out; A (X) = leave wire. Other hand: X (A) = shoot C-arm; Y (B) = switch view (AP / lateral / oblique); thumbstick = oblique angle; grip = show/hide skin.
 - Haptics on the wire hand: short pulse at skin entry, stronger pulse at cortex contact, steady buzz while drilling, sharp pulse at far-cortex exit, warning buzz near the ulnar nerve.
 - Rice gives soft-tissue resistance only; bone feel comes from haptics and the wire lock. State this in the help panel.
 

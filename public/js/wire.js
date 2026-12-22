@@ -1,13 +1,15 @@
 // K-wire logic (phase 3). Positions are MILLIMETRES in the model frame of rig.json (the frame of the GLBs, which main.js
 // keeps in a group scaled by 0.001); main.js converts to metres only for the C-arm. Same API for XR in phase 4:
-// place() = wire tip put on the skin, aim() = rod direction, drill() = one step while the trigger is held.
+// place() = wire tip put on the skin, aim() = rod direction, drill() / back() = one step in / out while the trigger / back button is held.
 import * as THREE from 'three';
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh'; // fast ray tests (phase 4: live rod on Quest)
 
 export const MAX_WIRES = 4;
 export const STEP_MM = 1;           // one drill step
 export const WIRE_LEN_MM = 150;     // K-wire length; the part outside the skin also shows on the C-arm
-const LOCK_MM = 3, LOCK_DEG = 5;    // rod off the locked line by more than this = "wire bending"
+export const LOCK_IN_MM = 3;        // the direction can still change until the tip is this deep in bone; then the line is locked
+const KEEP_MM = 3;                  // before the lock: rod pulled back from the bone by more than this = the tip leaves its starting hole
+const LOCK_MM = 3, LOCK_DEG = 5;    // rod off the locked line by more than this = "wire bending" (warning only)
 const REACH = 400;                  // rays start this far behind the entry point
 const EPS = 1e-6;
 export const PART_NAMES = {
@@ -53,7 +55,8 @@ export class Wire {
   constructor(entry, normal, dir, diamMm) {
     this.entry = entry.clone(); this.normal = normal.clone(); this.dir = dir.clone().normalize();
     this.diam = diamMm; this.depth = 0;           // tip distance from the skin entry point (mm)
-    this.locked = false; this.enteredBone = false;
+    this.bite = 0;                                // starting hole: depth in bone before the lock (mm)
+    this.locked = false; this.enteredBone = false; // both true from LOCK_IN_MM in bone
     this.iv = []; this.skinOut = 0;               // bone intervals; where the line leaves the skin again
   }
   point(t, v = new THREE.Vector3()) { return v.copy(this.entry).addScaledVector(this.dir, t); }
@@ -100,39 +103,53 @@ export class WireLogic {
   }
 
   /** XR: the rod tip is rodMm deep along a free wire's line. In soft tissue the tip follows it, stopping at the next
-   *  cortex and at the far skin. Rod pulled back out of the skin = wire out (free, not a pass). In bone only drill() moves it. */
+   *  cortex and at the far skin. Rod pulled back out of the skin = wire out (free, not a pass). In bone only drill() and
+   *  back() move it; a starting hole is kept unless the rod is pulled back from the bone. */
   push(rodMm) {
     const w = this.active; if (!w || w.locked) return;
     if (rodMm < 0) { this.withdraw(); return; }
     const nb = w.nextBone(0);
+    if (w.bite > 0 && nb && rodMm > nb.t0 - KEEP_MM) return;
+    w.bite = 0;
     w.depth = Math.max(0, Math.min(rodMm, nb ? nb.t0 : Infinity, w.skinOut));
   }
 
-  /** recompute the free wire's line; its tip cannot be inside bone before drilling */
+  /** recompute the free wire's line; its tip cannot be deeper in bone than its starting hole */
   refresh() {
     const w = this.active;
     w.iv = this.bones.intervals(w.entry, w.dir).filter(i => i.t1 > 0);
     const s = this.skin.intervals(w.entry, w.dir).find(i => i.t0 < 1 && i.t1 > 1);
     w.skinOut = s ? s.t1 : 0;
     const nb = w.nextBone(0);
-    if (nb && w.depth > nb.t0) w.depth = Math.max(0, nb.t0);
+    if (!nb) w.bite = 0;
+    if (nb && (w.bite > 0 || w.depth > nb.t0)) w.depth = Math.max(0, nb.t0) + w.bite;
     w.depth = Math.min(w.depth, w.skinOut);
   }
 
-  /** one drill step. Returns an error text or null. */
+  /** one drill step forward. Returns an error text or null. A locked wire goes along its own line, wherever the rod is. */
   drill() {
     const w = this.active;
     if (!w) return 'Tap the skin to choose an entry point.';
-    if (this.bending) return 'Wire bending: bring the rod back on the wire line.';
     if (w.skinOut <= 0) return 'Aim the wire into the arm.';
     if (w.depth + STEP_MM > w.skinOut) return 'The tip is at the skin on the far side. Withdraw the wire.';
     if (!w.locked) {
-      const nb = w.nextBone(w.depth);
+      const nb = w.nextBone(0);
       if (!nb || w.depth < nb.t0 - EPS) { w.depth = nb ? Math.min(w.depth + STEP_MM, nb.t0) : w.depth + STEP_MM; return null; }
-      w.locked = true; w.enteredBone = true; // tip on the near cortex: drilling starts, the line is locked
+      w.bite += STEP_MM; // tip on the near cortex: a starting hole first, then the line is locked
+      if (w.bite >= LOCK_IN_MM - EPS) { w.locked = w.enteredBone = true; w.bite = 0; }
     }
     w.depth += STEP_MM;
     return null;
+  }
+
+  /** one step backwards, along the same line. Stops for one step at the near cortex: a locked wire is then out of the bone
+   *  (a pass) and free again. Then through the soft tissue to the skin (depth 0). */
+  back() {
+    const w = this.active; if (!w) return;
+    const nb = w.nextBone(0), inBone = nb && w.depth > nb.t0 + EPS;
+    w.depth = Math.max(inBone ? nb.t0 : 0, w.depth - STEP_MM);
+    if (!w.locked) w.bite = inBone ? Math.max(0, w.depth - nb.t0) : 0;
+    else if (w.depth <= nb.t0 + EPS) { this.passes++; w.locked = w.enteredBone = false; this.bending = null; }
   }
 
   leave() {
@@ -148,14 +165,18 @@ export class WireLogic {
     if (w === this.active) { this.active = null; this.bending = null; } else this.wires.splice(this.wires.indexOf(w), 1);
   }
 
-  /** {key, text} for the status line */
+  /** {key, text} for the status line; a bending warning comes in front of the text, the key stays that of the tip */
   state(w = this.active) {
+    const s = this.tipState(w), b = w && w === this.active && this.bending;
+    return b ? { key: s.key, text: `BENDING ${b.off.toFixed(0)} mm / ${b.ang.toFixed(0)}° · ${s.text}` } : s;
+  }
+  tipState(w) {
     if (!w) return { key: 'none', text: this.full ? `${MAX_WIRES} wires in: finish or withdraw one` : 'Tap the skin to choose an entry point' };
-    if (this.bending) return { key: 'bending', text: `WIRE BENDING — rod ${this.bending.off.toFixed(0)} mm / ${this.bending.ang.toFixed(0)}° off the wire line` };
     if (w.skinOut <= 0) return { key: 'outside', text: 'Wire points out of the arm: change the angles' };
     if (w.depth === 0) return { key: 'outside', text: 'Tip on the skin: set the angles, then drill' };
     const d = w.depth.toFixed(0);
     if (!w.enteredBone) {
+      if (w.bite > 0) return { key: 'start', text: `${w.bite.toFixed(0)} mm in bone: you can still aim, line locks at ${LOCK_IN_MM} mm` };
       const nb = w.nextBone(w.depth);
       if (nb && w.depth >= nb.t0 - EPS) return { key: 'cortex', text: `Tip on the near cortex of the ${PART_NAMES[nb.part]} — drill to enter` };
       if (w.depth >= w.skinOut - EPS) return { key: 'skin', text: 'Tip at the far skin: missed the bone' };

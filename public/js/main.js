@@ -1,5 +1,5 @@
 // Desktop/phone test mode: elbow models + simulated C-arm (phase 2) + K-wires and score (phase 3).
-// Tap the skin = entry point; two sliders = wire direction (angles on the AP and lateral images); DRILL = 1 mm steps.
+// Tap the skin = entry point; two sliders = wire direction (angles on the AP and lateral images); DRILL / BACK = 1 mm steps.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -172,9 +172,9 @@ async function main() {
   function refreshUI(err) {
     const st = logic.state(), w = logic.active;
     $('wstate').textContent = err || st.text;
-    $('wstate').className = err || st.key === 'bending' ? 'bending' : '';
+    $('wstate').className = err || logic.bending ? 'bending' : '';
     $('wcount').textContent = `${logic.wires.length}/${MAX_WIRES} wires left in · passes ${logic.passes}`;
-    $('drill').disabled = !w; $('withdraw').disabled = !w; $('leave').disabled = !w || w.depth === 0; $('online').disabled = !w?.locked;
+    $('drill').disabled = !w; $('back').disabled = !w || w.depth === 0; $('withdraw').disabled = !w; $('leave').disabled = !w || w.depth === 0; $('online').disabled = !w?.locked;
     $('apv').textContent = state.apAng + '°'; $('latv').textContent = state.latAng + '°';
     $('wlist').replaceChildren(...logic.wires.map((x, i) => {
       const row = document.createElement('div'), b = document.createElement('button');
@@ -227,6 +227,7 @@ async function main() {
   addEventListener('keydown', e => {
     if (e.code === 'Space' && e.target.tagName !== 'INPUT') { e.preventDefault(); shoot(); }
     if (e.code === 'KeyD' && $('score').hidden) drillOnce();
+    if (e.code === 'KeyB' && $('score').hidden) backOnce();
   });
   $('invert').onchange = e => { drr.invert = e.target.checked; drr.reprocess(); monitor.imageUpdated(); };
   $('skin').onchange = e => { // ghost = see-through; full = normal opaque skin (bones and wire inside hidden); off
@@ -248,8 +249,14 @@ async function main() {
     const err = logic.drill(); refreshUI(err);
     if (err || logic.state().key === 'cortex') stopHold(); // stop at the near cortex: press again to drill into bone
   }
-  $('drill').addEventListener('pointerdown', e => { e.preventDefault(); stopHold(); drillOnce(); hold = setInterval(drillOnce, 150); });
-  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => $('drill').addEventListener(ev, stopHold));
+  function backOnce() {
+    logic.back(); refreshUI();
+    if (!logic.active || logic.active.depth === 0 || logic.state().key === 'cortex') stopHold(); // out of the bone: aim again, or press again to go on to the skin
+  }
+  for (const [id, step] of [['drill', drillOnce], ['back', backOnce]]) {
+    $(id).addEventListener('pointerdown', e => { e.preventDefault(); stopHold(); if ($(id).disabled) return; step(); hold = setInterval(step, 150); });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => $(id).addEventListener(ev, stopHold));
+  }
   $('finish').onclick = () => {
     if (logic.active) { if (logic.active.depth > 0) logic.leave(); else logic.withdraw(); }
     const { items, lines } = scoreConstruct(logic.wires, ctx, { shots: state.shots, passes: logic.passes });

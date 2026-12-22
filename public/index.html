@@ -32,7 +32,8 @@
     #wui button:disabled { opacity: 0.4; cursor: default; }
     #wui label { display: block; margin-top: 6px; }
     #wui input[type=range] { width: 100%; }
-    #drill { width: 100%; margin-top: 6px; background: #2d5a30 !important; font-size: 17px !important; touch-action: none; user-select: none; }
+    #drill, #back { flex: 1; background: #2d5a30 !important; font-size: 17px !important; touch-action: none; user-select: none; }
+    #back { background: #6b4d10 !important; }
     #finish { width: 100%; margin-top: 6px; background: #2d4f80 !important; }
     #wstate { margin-top: 4px; min-height: 2.6em; color: #cfe3ea; }
     #wstate.bending { color: #ff5a4a; font-weight: 700; }
@@ -80,7 +81,7 @@
       <input id="apang" type="range" min="-80" max="80" step="1" value="35"></label>
     <label>Lateral view: angle to shaft <b id="latv"></b> <small>(+ = towards posterior)</small>
       <input id="latang" type="range" min="-60" max="60" step="1" value="0"></label>
-    <button id="drill">DRILL <small>(hold, or D key)</small></button>
+    <div class="row" style="margin-top:6px"><button id="drill">DRILL <small>(D)</small></button><button id="back">BACK <small>(B)</small></button></div>
     <div class="row" style="margin-top:6px"><button id="leave">Leave wire</button><button id="withdraw">Withdraw</button><button id="online">Back on line</button></div>
     <div id="wlist"></div>
     <button id="finish">Finish → score</button>

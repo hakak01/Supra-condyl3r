@@ -92,3 +92,11 @@ This replaces the "ON the cloth" and "level with the cloth" lines above. Old sav
 AP needs a real cloth-covered opening in the FRONT side of the box, or the cardboard stops the rod.
 Test: 48,000 simulated calibrations with 5 mm hand error, all orders: all right. Quest emulator: both positions, right elbow, full wire to the far cortex, wrong corner refused, saved box after restart: pass. Picture: docs/box_3d.png.
 Not tested on the real headset. Next: owner tests the depth (2 cm) and says if AP needs the opening or should go back on the cloth.
+
+## Wire: aim on the bone, lock at 3 mm, trigger only, back (owner request)
+Done: on the bone surface and in the first 3 mm of bone the wire still follows the hand; from 3 mm the line is locked (LOCK_IN_MM in wire.js).
+Locked: the trigger alone moves it forward (8 mm/s), no pushing by hand. New: hold B (left hand Y) = back, same speed. Out of the bone = free to aim again; held on = wire out.
+Changed: B no longer removes the wire at once. "Wire bending" (hand off the line) is now only a red warning, it does not stop the wire. A pass counts only if the wire was locked (3 mm or more in bone).
+Web page: BACK button (B key) beside DRILL.
+Test: Quest emulator, left and right elbow, lateral position, 19 checks each (aim, lock, still hand, hand moved away, far-cortex buzz, back, re-aim, out, leave): pass. Web page, desktop and phone size: pass.
+Not tested on the real headset. Next: owner says if 3 mm and the speed feel right. A wire already left in still cannot be taken out in MR (review point 7).

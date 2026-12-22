@@ -17,8 +17,7 @@ import { solveBox, sameCorner } from './boxmath.js';
 
 const BOX_KEY = 'box3D', FIT_KEY = { lat: 'boxFit', ap: 'boxFitAP' }, HAND_KEY = 'supracondylar.wireHand';
 const CORNERS = ['FRONT-LEFT, TOP', 'FRONT-RIGHT, TOP', 'BACK-LEFT, BOTTOM'];
-const DRILL_MM_S = 8;           // drilling speed while the trigger is held
-const PUSH_LAG_MM = 3;          // drilling needs the rod pushed in to within this of the wire tip
+const DRILL_MM_S = 8;           // speed forward (trigger held) and backward (B / Y held)
 const NERVE_WARN_MM = 5;        // warning buzz when the wire tip is this close to the ulnar nerve
 const BACK_MM = 200;            // the rod line is traced from this far behind the tip to find the skin
 const FOLLOW_MM = 0.2, FOLLOW_DEG = 0.2; // a free wire follows the rod when it moves more than this
@@ -225,7 +224,7 @@ export function setupMR(app) {
     setObl(a);
   }
   const done = id => () => { if (!$(id).disabled) { $(id).click(); mr.needOut = true; mr.err = ''; } };
-  const leave = done('leave'), withdraw = done('withdraw');
+  const leave = done('leave');
 
   // ---------- elbow side and wire hand ----------
   function setWireHand(h) {
@@ -291,7 +290,7 @@ export function setupMR(app) {
     ...row(474, 50, [['Left', nudge('x', -1)], ['Right', nudge('x', 1)], ['Back', nudge('z', -1)], ['Front', nudge('z', 1)], ['Down', nudge('y', -1)], ['Up', nudge('y', 1)]]),
     ...row(532, 50, [['↺ 1°', nudge('yaw', 1)], ['↻ 1°', nudge('yaw', -1)], ['Tilt +', nudge('tilt', 1)], ['Tilt −', nudge('tilt', -1)]]),
     btn(372, 532, 168, 50, 'Reset fit', () => { fit = { ...NO_FIT }; save(FIT_KEY[state.pose], fit); placeElbow(); }, { size: 22 }),
-    ...[() => `${W()}: trigger = drill · ${face(wireHand)[0]} = leave wire · ${face(wireHand)[1]} = withdraw`,
+    ...[() => `${W()}: trigger = forward · hold ${face(wireHand)[1]} = back · ${face(wireHand)[0]} = leave`,
       () => `${O()}: ${face(otherHand(wireHand))[0]} = shoot · ${face(otherHand(wireHand))[1]} = AP / lateral / oblique`,
       'stick = oblique angle · grip = skin ghost / full / off', 'Rice = soft tissue only. Bone feel comes from', 'the buzz and the wire lock (line stays fixed).']
       .map((label, i) => T(20, 600 + i * 28, 520, 28, label)),
@@ -407,11 +406,9 @@ export function setupMR(app) {
   };
   function trackWire(dt, now) {
     const r = rod(); if (!r || !box || mr.page !== 'main') return;
-    const R = r.s; let w = logic.active, rodDepth = 0, changed = false;
-    if (w?.locked) {
-      logic.aim(r.dirM, r.tipM);
-      rodDepth = r.tipM.clone().sub(w.entry).dot(w.dir);
-    } else {
+    const R = r.s, back = !!R.source?.gamepad?.buttons[5]?.pressed; let w = logic.active, changed = false;
+    if (w?.locked) logic.aim(r.dirM, r.tipM); // the hand no longer moves the wire: only a bending warning
+    else if (!w || !back) { // (while it is backed out, the wire stays on its line)
       const hit = skinRM.pick(r.tipM.clone().addScaledVector(r.dirM, -BACK_MM), r.dirM);
       const d = hit ? r.tipM.clone().sub(hit.point).dot(r.dirM) : -1; // rod tip depth past the skin (mm)
       if (d <= 0) mr.needOut = false;
@@ -424,19 +421,16 @@ export function setupMR(app) {
         if (hit.point.distanceTo(w.entry) > FOLLOW_MM || THREE.MathUtils.radToDeg(r.dirM.angleTo(w.dir)) > FOLLOW_DEG) logic.move(hit.point, hit.normal, r.dirM);
         logic.push(d);
       }
-      rodDepth = d;
     }
-    // drilling: trigger held, at the near cortex or in bone, rod pushed up to the tip
+    // forward: trigger held, at the near cortex or in bone; backward: B / Y held, out of the skin = wire removed. The hand need not push or pull.
     mr.err = '';
     let drilled = false;
-    if (w && trigger(R) > 0.5 && (w.locked || logic.state().key === 'cortex')) {
-      if (logic.bending) { /* the status line shows WIRE BENDING */ }
-      else if (rodDepth < w.depth - PUSH_LAG_MM) mr.err = 'Push the rod in while drilling';
-      else {
-        mr.drillAcc += dt;
-        while (mr.drillAcc >= 1 / DRILL_MM_S) {
-          mr.drillAcc -= 1 / DRILL_MM_S; const e = logic.drill(); drilled = !e; if (e) { mr.err = e; mr.drillAcc = 0; break; }
-        }
+    if (w && (back || (trigger(R) > 0.5 && (w.locked || w.bite > 0 || logic.state().key === 'cortex')))) {
+      mr.drillAcc += dt;
+      while (logic.active && mr.drillAcc >= 1 / DRILL_MM_S) {
+        mr.drillAcc -= 1 / DRILL_MM_S;
+        if (back) { logic.back(); drilled = true; if (w.depth <= 0) { logic.withdraw(); mr.needOut = true; } continue; }
+        const e = logic.drill(); drilled = !e; if (e) { mr.err = e; mr.drillAcc = 0; break; }
       }
     } else mr.drillAcc = 0;
 
@@ -447,7 +441,7 @@ export function setupMR(app) {
       if (mr.key === 'drilling' && key === 'exit') pulse(R, 1, 30);                     // far-cortex exit (sharp)
       mr.key = key; changed = true;
     }
-    if (key === 'drilling' && trigger(R) > 0.5 && !mr.err && now - mr.lastBuzz > 90) { pulse(R, 0.3, 110); mr.lastBuzz = now; } // steady buzz
+    if ((key === 'drilling' || key === 'start') && (back || trigger(R) > 0.5) && !mr.err && now - mr.lastBuzz > 90) { pulse(R, 0.3, 110); mr.lastBuzz = now; } // steady buzz
     if (logic.active?.depth > 0 && now - mr.lastWarn > 280 && nerveDist(logic.active.tip) < NERVE_WARN_MM) { pulse(R, 1, 90); mr.lastWarn = now; } // nerve warning
     if (changed || drilled) refreshUI(); else drawWires();
   }
@@ -493,7 +487,7 @@ export function setupMR(app) {
         const sx = L.source.gamepad?.axes[2] ?? 0;
         if (Math.abs(sx) > 0.6) { if (now - (L.stickT || 0) > 300) { L.stickT = now; stepObl(Math.sign(sx)); } } else L.stickT = 0;
       }
-      if (R) { if (R.edge[4]) leave(); if (R.edge[5]) withdraw(); }
+      if (R?.edge[4]) leave(); // B / Y (held) = back: trackWire
     } else if (mr.page === 'box') {
       if (R?.edge[5]) undoCorner(); else if (R?.edge[4]) closeBox('Box calibration cancelled');
     } else if (mr.page === 'rod' && hand(calHand)?.edge[4]) cal().next();

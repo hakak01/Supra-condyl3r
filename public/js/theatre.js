@@ -55,11 +55,17 @@ export class CArmModel {
     this._m = new THREE.Matrix4(); this._v = [0, 1, 2, 3, 4].map(() => new THREE.Vector3());
   }
 
-  /** place from the elbow group (elbow frame metres): iso = isocentre, g = viewGeom() of the shown angle */
-  follow(elbow, iso, g) {
-    this.root.visible = elbow.visible;
-    if (!elbow.visible) return;
-    elbow.updateMatrixWorld();
+  /** see-through and without its stand: the bones are held in the room (takeout.js), so it must not hide them */
+  setGhost(on) {
+    if (on === this.ghost) return; this.ghost = on; this.stand.visible = !on;
+    for (const m of [WHITE, GREY, DARK, BLUE]) { m.transparent = on; m.opacity = on ? 0.18 : 1; m.depthWrite = !on; m.needsUpdate = true; }
+  }
+
+  /** place from the elbow group (elbow frame metres): iso = isocentre, g = viewGeom() of the shown angle; ghost = see setGhost */
+  follow(elbow, iso, g, visible, ghost) {
+    this.root.visible = visible; this.setGhost(ghost);
+    if (!visible) return;
+    elbow.updateWorldMatrix(true, false);
     const M = elbow.matrixWorld, [P, X, Z, Y, E] = this._v;
     P.copy(iso).applyMatrix4(M);
     X.copy(g.dir).transformDirection(M);

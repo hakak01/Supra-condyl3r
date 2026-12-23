@@ -54,6 +54,7 @@ const elbow = new THREE.Group();
 scene.add(elbow);
 const mm = new THREE.Group(); mm.scale.setScalar(0.001); elbow.add(mm); // GLBs are in mm: divide by 1000 once, here
 const bonesG = new THREE.Group(); mm.add(bonesG); // bones, nerve and the wires in bone: in MR they can be taken out of the arm (takeout.js)
+const bonesM = new THREE.Group(); bonesM.scale.setScalar(1000); bonesG.add(bonesM); // elbow frame in metres that goes with the bones: C-arm and beam
 
 async function main() {
   const [rig, hdr, sc] = await Promise.all([MODELS + 'rig.json', VOL + 'elbow.json', MODELS + 'scoring.json'].map(f => fetch(f).then(r => r.json())));
@@ -118,7 +119,7 @@ async function main() {
   // beam line (tube -> detector) to show the current view direction
   const beamGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
   const beam = new THREE.Line(beamGeo, new THREE.LineBasicMaterial({ color: 0xffd040 }));
-  elbow.add(beam);
+  bonesM.add(beam);
 
   // ---------- K-wires (phase 3): logic in mm, model frame ----------
   mm.updateMatrixWorld(true);
@@ -185,7 +186,7 @@ async function main() {
     const all = logic.all();
     wireMeshes.forEach((m, i) => {
       const w = all[i]; m.visible = !!w; if (!w) return;
-      const home = w.inBone ? bonesG : mm; if (m.parent !== home) home.add(m); // a wire in bone goes with the bones
+      const home = w.inBone || w === logic.active ? bonesG : mm; if (m.parent !== home) home.add(m); // a wire in bone, or on the rod, goes with the bones
       const a = w.hub, d = w.tip.sub(a);
       m.scale.set(w.diam / 2, d.length(), w.diam / 2);
       m.position.copy(a).addScaledVector(d, 0.5);
@@ -352,7 +353,7 @@ async function main() {
     if (mr.active) mr.frame(); else controls.update();
     const dt = Math.min(clock.getDelta(), 0.1);
     shownA += THREE.MathUtils.clamp(angle() - shownA, -120 * dt, 120 * dt);
-    carmModel.follow(elbow, iso, viewGeom(shownA, iso, frame, isRight()));
+    carmModel.follow(bonesM, iso, viewGeom(shownA, iso, frame, isRight()), elbow.visible, bonesG.parent !== mm);
     renderer.render(scene, camera);
   });
 }

@@ -125,3 +125,12 @@ Table: longer, 4 cm lower in the lateral position with a pad under the upper arm
 Test: bones inside the skin in 55 poses; 130 deg X-ray bones and 300 test wire lines as before; web page 10 checks; Quest emulator 13 checks x 4 (left / right, lateral / AP); bones-out test: pass. X-ray a little faster than before. Picture: docs/elbow_movement.png.
 Not tested on the real headset. Limits: a real unpinned fracture could slip when straightened, here it stays reduced; olecranon tip sinks up to 3 mm into the fossa from 0 to 15 deg (fossa too shallow in the scan); X-ray soft tissue does not twist with the forearm.
 Next: owner tests holding the forearm in the headset (9 cm reach) and says if loss of reduction without wires is wanted.
+
+## Elbow out of the box: move, pin, X-ray (owner request)
+Done: with the bones out in the room (grip at the blue bone icon): grip at the forearm = bend / straighten, pronate / supinate; grip at the humerus or icon = carry. The rod pins them in the air, also while the other hand holds them or when enlarged. X (A) = X-ray, Y (B) = AP / lateral / oblique, as in the box.
+C-arm goes with the elbow, see-through and without its stand; it turns with the elbow, so AP is always a true AP. If the screen is out of sight, screen and menu come in front of you when you shoot; they go back with the bones.
+Wires and elbow position stay when the bones go back in. A wire not yet locked in bone is taken off when the bones go out or in. This replaces "the wire waits" in "Bones out" above.
+Changed: grip at the forearm bones no longer carries the elbow. No bending warning in the air (nothing steadies the rod there).
+Test: Quest emulator, left / right x lateral / AP, 11 checks each; 4 more on 2 of them (wire in the box as before, taken out with it, back; 6 elbow positions; Move page; ulna wire locks the elbow); web page: pass. Picture: docs/out_in_room.png.
+Not tested on the real headset. Limits: no feel in the air, only buzz; the skin stays in the box; X-ray still shows the soft tissue; a wire left in still cannot be taken out in MR (review point 7).
+Next: owner tests holding the elbow in one hand and pinning with the other, and says if the C-arm should rather stand still while the elbow is turned under it.

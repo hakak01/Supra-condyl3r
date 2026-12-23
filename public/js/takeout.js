@@ -2,7 +2,8 @@
 // A bone icon floats near the shoulder end of the humerus. Hand at the icon + grip button = the bones, with every wire that is in
 // bone, come out in the hand: move, turn; thumbstick up / down or the grip of the second hand (hands apart) = bigger / smaller.
 // Let go = they stay there in the room. Near the icon or near any bone + grip = hold again. Brought near their old place = they go back.
-// Only the drawing moves: wire logic and X-ray stay in the model frame of the arm (mm). World metres here.
+// Out in the room everything goes on (owner request): grip at the humerus or icon = carry, grip at the forearm = bend / turn (xrmode.js),
+// the rod pins it, the C-arm goes with it. Wire logic and X-ray work in the model frame (mm), which goes with this group. World metres here.
 import * as THREE from 'three';
 
 const ICON_R = 0.09, BONE_R = 0.05;   // the hand this near the icon / a bone = the grip takes hold (m)
@@ -32,6 +33,7 @@ export class TakeOut {
    * @param o.bones    RayModel of the bones (mm)
    * @param o.iso, o.end, o.axis  mm frame: middle of the elbow, shoulder end of the humerus, direction to the shoulder
    * @param o.lift     (Vector3 world) => moves the home icon up, clear of the box
+   * @param o.isFore   (part, point mm) => true = this spot of the bones is for bending the elbow, not for carrying it
    * @param o.pulse    (controller, intensity, ms)
    * @param o.onOut, o.onHome
    */
@@ -39,7 +41,7 @@ export class TakeOut {
     Object.assign(this, o);
     this.hold = this.second = this.back = this.hover = null; this.armed = false;
     const sprite = map => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map, toneMapped: false })); s.renderOrder = 3; s.visible = false; o.scene.add(s); return s; };
-    this.maps = { home: badge('#0b5cad', 'Grip = take out'), out: badge('#1f7a3a', 'Grip = hold'), near: badge('#c98a00', 'Press grip') };
+    this.maps = { home: badge('#0b5cad', 'Grip = take out'), out: badge('#1f7a3a', 'Grip = carry'), near: badge('#c98a00', 'Press grip'), fore: badge('#c98a00', 'Grip = bend, turn') };
     this.icon = sprite(this.maps.home); this.dock = sprite(badge('#5b6670', 'Put back here'));
     this.stem = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, 1)]), new THREE.LineBasicMaterial({ color: 0x9fd0ff }));
     this.stem.visible = false; this.stem.frustumCulled = false; o.scene.add(this.stem);
@@ -54,22 +56,23 @@ export class TakeOut {
     this.mm.updateWorldMatrix(true, false);
     return this.lift(this.end.clone().applyMatrix4(this.mm.matrixWorld).addScaledVector(this.axis.clone().transformDirection(this.mm.matrixWorld), ICON_GAP));
   }
-  /** the point of the bones nearest to a point of the room: { point, d } (m) */
+  /** the point of the bones nearest to a point of the room: { point, d } (m), its bone and place there (part, mm) */
   closest(p) {
     this.group.updateWorldMatrix(true, false);
     const M = this.group.matrixWorld, q = p.clone().applyMatrix4(M.clone().invert()), best = { point: null, distance: Infinity };
     for (const m of this.bones.meshes) {
       const h = m.geometry.boundsTree.closestPointToPoint(q.clone().applyMatrix4(m.matrixWorld.clone().invert()), { point: new THREE.Vector3() }, 0, best.distance);
-      if (h && h.distance < best.distance) { best.point = h.point.clone().applyMatrix4(m.matrixWorld); best.distance = h.distance; }
+      if (h && h.distance < best.distance) { best.point = h.point.clone().applyMatrix4(m.matrixWorld); best.distance = h.distance; best.part = m.name; }
     }
-    return { point: best.point.applyMatrix4(M), d: best.distance * 0.001 * this.size };
+    return { part: best.part, mm: best.point.clone(), point: best.point.applyMatrix4(M), d: best.distance * 0.001 * this.size };
   }
-  /** what this hand would take hold of: 'icon', 'bone' (only when they are out) or null */
+  /** what this hand would take hold of: 'icon', or when they are out 'bone' (carry) / 'forearm' (bend, turn), or null */
   near(s) {
     if (!s?.source || !s.grip.visible || this.holds(s)) return null;
     const p = this.handPos(s);
     if (p.distanceTo(this.icon.position) < ICON_R) return 'icon';
-    return this.out && this.closest(p).d < BONE_R ? 'bone' : null;
+    const c = this.out && this.closest(p); if (!c || c.d > BONE_R) return null;
+    return this.isFore(c.part, c.mm) ? 'forearm' : 'bone';
   }
 
   /** The grip button of a controller went down. true = used here. */
@@ -145,7 +148,7 @@ export class TakeOut {
     const hover = this.hold ? null : ctrls.find(s => this.near(s)) ?? null;
     if (hover && hover !== this.hover) this.pulse(hover, 0.25, 20);
     this.hover = hover;
-    this.icon.material.map = hover ? this.maps.near : this.out ? this.maps.out : this.maps.home;
+    this.icon.material.map = hover ? this.maps[this.near(hover) === 'forearm' ? 'fore' : 'near'] : this.out ? this.maps.out : this.maps.home;
     const k = hover ? 0.16 : 0.13; this.icon.scale.set(k, k * 0.625, 1); this.dock.scale.set(0.13, 0.081, 1);
     this.stem.position.copy(end); this.stem.scale.z = Math.max(1e-4, end.distanceTo(this.icon.position));
     this.stem.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), this.icon.position.clone().sub(end).normalize());

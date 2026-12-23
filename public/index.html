@@ -18,13 +18,21 @@
     #ui { position: fixed; left: 8px; top: 8px; background: #101619e6; padding: 10px; border-radius: 8px; width: 250px; }
     #ui button { font: 600 15px system-ui; padding: 7px 10px; border-radius: 6px; border: 1px solid #4a5a62; background: #1d282e; color: #e8eef2; cursor: pointer; }
     #ui button.on { background: #2d6b80; }
-    #shoot { background: #6b4d10 !important; width: 100%; margin-top: 8px; font-size: 18px !important; }
+    #shoot { background: #6b4d10 !important; flex: 1; font-size: 18px !important; }
+    #livebtn.on { background: #a31616 !important; }
+    .bar { cursor: move; touch-action: none; user-select: none; color: #9fc6d2; font-weight: 600; margin: -10px -10px 6px; padding: 8px 10px 4px; }
     #ui label { display: block; margin-top: 6px; }
     #ui input[type=range] { width: 100%; }
     #ui details { margin-top: 8px; }
     .row { display: flex; gap: 6px; align-items: center; }
-    #live { position: fixed; right: 8px; top: 8px; width: min(42vw, 42vh); }
-    #live canvas { width: 100%; display: block; border-radius: 50%; }
+    #live { position: fixed; right: 8px; top: 8px; display: flex; gap: 6px; cursor: move; touch-action: none; }
+    #live canvas { width: min(42vw, 42vh); display: block; border-radius: 50%; }
+    #live.both canvas { width: min(33vw, 42vh); }
+    #live canvas[hidden] { display: none; }
+    @media (max-width: 700px) { /* phone: the pictures stand beside the C-arm menu, not on it */
+      #ui { width: 200px; } #ui .row button { font-size: 13px; padding: 7px 6px; }
+      #live { flex-direction: column; } #live canvas, #live.both canvas { width: min(100vw - 244px, 42vw, 42vh); }
+    }
     #loading { position: fixed; inset: 0; display: grid; place-items: center; font-size: 20px; background: #2a3036; }
     small { color: #9fb0b8; }
     #wui { position: fixed; left: 8px; bottom: 8px; background: #101619e6; padding: 10px; border-radius: 8px; width: 270px; }
@@ -43,10 +51,12 @@
 </head>
 <body>
   <div id="ui">
+    <div class="bar">⠿ C-arm</div>
     <button id="mr" hidden style="width:100%;margin-bottom:8px;background:#5a2d80">Enter MR (Quest 3)</button>
-    <div class="row"><button id="ap">AP</button><button id="lat">LATERAL</button><span id="viewname"></span></div>
-    <button id="shoot">☢ SHOOT <small>(space bar)</small></button>
-    <div class="row" style="margin-top:6px">Shots: <b id="shots">0</b> <span id="busy"></span></div>
+    <div class="row"><button id="ap">AP</button><button id="lat">LATERAL</button><button id="both">AP + LAT</button></div>
+    <div class="row" style="margin-top:8px"><button id="shoot">☢ SHOOT</button><button id="livebtn">LIVE</button></div>
+    <div style="margin-top:6px"><span id="viewname"></span> · shots <b id="shots">0</b> · live <b id="fluoro">0</b> s <span id="busy"></span></div>
+    <small>Space bar = shoot · L = live on / off</small>
     <details id="more" open><summary>More settings</summary>
     <label>Elbow <select id="side"><option value="left">Left</option><option value="right">Right</option></select></label>
     <label>Position <select id="pose"><option value="lat">Lateral side up</option><option value="ap">AP: front to the ceiling</option></select></label>
@@ -72,7 +82,7 @@
     </details>
   </div>
   <div id="wui">
-    <div class="row"><b>K-wire</b> <small id="wcount"></small></div>
+    <div class="bar">⠿ K-wire <small id="wcount"></small></div>
     <div id="wstate"></div>
     <label>AP view: angle to shaft <b id="apv"></b> <small>(+ = towards medial)</small>
       <input id="apang" type="range" min="-80" max="80" step="1" value="35"></label>

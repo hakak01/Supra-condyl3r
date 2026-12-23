@@ -134,3 +134,13 @@ Changed: grip at the forearm bones no longer carries the elbow. No bending warni
 Test: Quest emulator, left / right x lateral / AP, 11 checks each; 4 more on 2 of them (wire in the box as before, taken out with it, back; 6 elbow positions; Move page; ulna wire locks the elbow); web page: pass. Picture: docs/out_in_room.png.
 Not tested on the real headset. Limits: no feel in the air, only buzz; the skin stays in the box; X-ray still shows the soft tissue; a wire left in still cannot be taken out in MR (review point 7).
 Next: owner tests holding the elbow in one hand and pinning with the other, and says if the C-arm should rather stand still while the elbow is turned under it.
+
+## Live X-ray, AP + LAT together, movable screens (owner request)
+Done: LIVE = fluoroscopy: wire, elbow and turning C-arm are seen moving. Web page: LIVE button or L key. Headset: LIVE on the menu, or hold X (A); a tap = one shot as before. Off = last picture stays, sharp. Seconds of live X-ray counted beside the shots.
+AP + LAT = both pictures at the same moment, one on each screen, C-arm stays still (counts as 2 shots). Also live. Headset: menu button, or Y (B): AP, lateral, oblique, AP + LAT.
+Moving: blue bar under the X-ray screen and the menu: point, hold trigger or grip, move; stick = further / nearer. Places remembered per elbow side and position; "Screens back" = usual places. Web page: drag menus by the top bar, X-ray by the picture.
+New: js/develop.js (picture processing taken out of drr.js, same maths), js/xrayworker.js, js/uimove.js. Menu 8 cm taller (row of C-arm buttons). Phone: menu narrower, pictures beside it.
+Test: single X-rays identical to before, pixel for pixel; web page desktop + phone; Quest emulator: X-ray modes, moving, bones out (left / right, lateral / AP mixed); elbow-movement test of last time: pass. Picture: docs/live_xray.png.
+Not tested on the real headset: smoothness in live. It aims at 9 pictures per second and goes slower by itself if the view stutters. If still not smooth: lower LIVE (320) in drr.js.
+Limits: live pictures are a little softer than shots; the wire shows on X-ray only from the skin inwards, not when held over the arm.
+Next: owner tests live smoothness and the blue bars in the headset, and says if the wire should also show on X-ray when held over the skin.

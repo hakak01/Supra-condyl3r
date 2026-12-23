@@ -9,6 +9,7 @@ import { viewGeom, viewLabel, viewFrame, poseElbow, poseAxes } from './carm.js';
 import { RayModel, WireLogic, MAX_WIRES } from './wire.js';
 import { setupMR } from './xrmode.js';
 import { CArmModel, makeRoom } from './theatre.js';
+import { draggable } from './uimove.js';
 import { ElbowMotion, START } from './motion.js';
 
 const MODELS = 'models/elbow/';
@@ -24,7 +25,7 @@ async function gunzip(buf) {
   return gunzipSync(new Uint8Array(buf));
 }
 
-const state = { view: 0, obl: 0, shots: 0, wireMm: 1.6, apAng: 35, latAng: 0, ghost: 0.25, side: 'left', pose: 'lat' };
+const state = { view: 0, obl: 0, both: false, live: false, liveS: 0, shots: 0, wireMm: 1.6, apAng: 35, latAng: 0, ghost: 0.25, side: 'left', pose: 'lat' };
 try { if (localStorage.getItem('supracondylar.side') === 'right') state.side = 'right'; } catch (e) { /* private mode */ }
 try { if (localStorage.getItem('supracondylar.position') === 'ap') state.pose = 'ap'; } catch (e) { /* private mode */ }
 const isAP = () => state.pose === 'ap';       // AP position: front of the elbow to the ceiling; 'lat' = lateral side up (rice box)
@@ -113,8 +114,12 @@ async function main() {
   const drr = new DRR(renderer, hdr, { humerus: volH, ulna: volU, radius: volR });
   const monitor = new Monitor(drr.canvases);
   scene.add(monitor.root);
-  $('live').appendChild(drr.canvases.live);
-  drr.onImage = () => { monitor.imageUpdated(); $('busy').textContent = ''; };
+  $('live').append(drr.canvases.live, drr.canvases.saved); // the second one is shown for AP + lateral
+  const showMode = () => { // titles of the screens; on the page the second picture only for AP + lateral
+    const both = drr.shots.live.has || state.live ? drr.both : state.both; // black screens: as chosen
+    monitor.setMode(both, state.live); drr.canvases.saved.hidden = !both; $('live').classList.toggle('both', both);
+  };
+  drr.onImage = () => { monitor.imageUpdated(); showMode(); if (!state.live) $('busy').textContent = ''; };
 
   // beam line (tube -> detector) to show the current view direction
   const beamGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
@@ -228,30 +233,54 @@ async function main() {
   function updateBeam() {
     const g = viewGeom(angle(), iso, frame, isRight());
     beamGeo.setFromPoints([g.src.clone().lerp(iso, 0.75), g.det.clone().lerp(iso, 0.4)]);
-    $('viewname').textContent = viewLabel(angle());
+    $('viewname').textContent = state.both ? 'AP + LATERAL' : viewLabel(angle()); beam.visible = !state.both;
   }
+  const wiresNow = () => logic.all().map(w => ({ a: w.hub.multiplyScalar(0.001), b: w.tip.multiplyScalar(0.001), r: w.diam / 2000 })); // mm -> m
+  const views = () => (state.both ? [0, 90] : [angle()]); // AP + lateral: both pictures at once, the C-arm stays where it is
+  const picture = (a, info) => ({ geom: viewGeom(a, iso, frame, isRight()), info: { label: viewLabel(Math.round(a)), ...info } });
   function shoot() {
+    if (state.live) { setLive(false); return; }
     if (drr.busy) return;
     motion.settle();
-    state.shots++;
+    const v = views().map(a => picture(a, { count: ++state.shots }));
     $('shots').textContent = state.shots;
     $('busy').textContent = '☢';
-    const wires = logic.all().map(w => ({ a: w.hub.multiplyScalar(0.001), b: w.tip.multiplyScalar(0.001), r: w.diam / 2000 })); // mm -> m
-    drr.shoot(viewGeom(angle(), iso, frame, isRight()), wires, { label: viewLabel(angle()), count: state.shots });
+    drr.shoot(v, wiresNow());
+  }
+  /** live fluoroscopy on / off. Off = the last picture stays, in full sharpness (it is not a new shot) */
+  function setLive(on) {
+    if (on === state.live) return;
+    state.live = on; $('livebtn').classList.toggle('on', on); $('busy').textContent = '☢';
+    if (on) startLive();
+    else { drr.stopLive(); motion.settle(); if (!drr.busy) drr.shoot(views().map(a => picture(a)), wiresNow(), true); }
+    showMode();
+  }
+  function startLive() {
+    drr.startLive(state.both, i => {
+      if (motion.dirty) poseXray(); // the elbow is moving: seen live
+      const lat = state.both && i % 2 === 1;
+      return { ...picture(state.both ? (lat ? 90 : 0) : shownA, { live: true }), screen: lat ? 'saved' : 'live', wires: wiresNow() }; // one view: turns with the C-arm
+    });
   }
 
   // ---------- controls ----------
-  const setView = v => {
-    state.view = v;
-    $('ap').classList.toggle('on', v === 0); $('lat').classList.toggle('on', v === 90);
-    $('obl').disabled = v === 90; updateBeam();
+  const setView = (v, both = false) => {
+    const swap = state.live && both !== state.both;
+    state.view = v; state.both = both;
+    $('ap').classList.toggle('on', v === 0 && !both); $('lat').classList.toggle('on', v === 90 && !both); $('both').classList.toggle('on', both);
+    $('obl').disabled = v === 90 || both; updateBeam();
+    if (swap) { drr.stopLive(); startLive(); }
+    showMode();
   };
+  $('both').onclick = () => setView(state.view, true);
+  $('livebtn').onclick = () => setLive(!state.live);
   $('ap').onclick = () => setView(0);
   $('lat').onclick = () => setView(90);
   $('obl').oninput = e => { state.obl = +e.target.value; $('oblv').textContent = state.obl + '°'; updateBeam(); };
   $('shoot').onclick = shoot;
   addEventListener('keydown', e => {
-    if (e.code === 'Space' && e.target.tagName !== 'INPUT') { e.preventDefault(); shoot(); }
+    if (e.code === 'Space' && e.target.tagName !== 'INPUT') { e.preventDefault(); if (!e.repeat) shoot(); }
+    if (e.code === 'KeyL' && !e.repeat) setLive(!state.live);
     if (e.code === 'KeyD') drillOnce();
     if (e.code === 'KeyB') backOnce();
   });
@@ -292,8 +321,8 @@ async function main() {
   function newCase() {
     logic.wires = []; logic.active = null; logic.passes = 0; logic.bending = null;
     motion.set(START.flex, START.rot); motion.settle(); showElbow();
-    state.shots = 0; $('shots').textContent = 0; refreshUI();
-    drr.clear(); monitor.imageUpdated(); $('busy').textContent = '';
+    setLive(false); state.shots = state.liveS = 0; $('shots').textContent = $('fluoro').textContent = 0; refreshUI();
+    drr.clear(); monitor.imageUpdated(); showMode(); $('busy').textContent = '';
   }
   // left / right elbow and its position. Desktop view: table, camera and monitor are mirrored with the proximal end (the headset has its own places)
   const proxRight = () => isRight() !== isAP();
@@ -337,9 +366,11 @@ async function main() {
   tune('noise', v => { drr.params.noise = v; });
   tune('gamma', v => { drr.params.gamma = v; });
   setSliders(sliderDir()); refreshUI(); setView(0);
+  for (const id of ['ui', 'wui']) draggable($(id), document.querySelector(`#${id} .bar`));
+  draggable($('live'));
   if (innerWidth < 600) $('more').open = false; // phone: leave room to tap the arm
   const mr = setupMR({ renderer, scene, camera, elbow, mm, bonesG, bonesRM, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $, motion, moveElbow, elbowStuck, rotName,
-    setSide, setPose, onTable: () => { onTable(isRight(), isAP()); mirrorView(); } });
+    setSide, setPose, setLive, onTable: () => { onTable(isRight(), isAP()); mirrorView(); } });
   showSide();
   if (location.search.includes('debug')) window.trainer = { logic, ctx, camera, mm, rig, state, sliderDir, mr, motion, moveElbow, meshes, bonesRM, skinRM, drr }; // for automated tests
   $('loading').remove();
@@ -352,6 +383,7 @@ async function main() {
     drr.tick();
     if (mr.active) mr.frame(); else controls.update();
     const dt = Math.min(clock.getDelta(), 0.1);
+    if (state.live) { state.liveS += dt; const s = Math.floor(state.liveS); if (+$('fluoro').textContent !== s) $('fluoro').textContent = s; }
     shownA += THREE.MathUtils.clamp(angle() - shownA, -120 * dt, 120 * dt);
     carmModel.follow(bonesM, iso, viewGeom(shownA, iso, frame, isRight()), elbow.visible, bonesG.parent !== mm);
     renderer.render(scene, camera);

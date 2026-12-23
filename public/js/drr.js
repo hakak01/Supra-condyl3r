@@ -2,13 +2,14 @@
 // GPU ray-march (Beer-Lambert: I = exp(-sum mu*dl)) through 8-bit density boxes, one per moving part (humerus, ulna, radius),
 // inside a soft-tissue depth map (mm below the skin); the densest one counts at each point. setPose() moves the forearm (motion.js).
 // K-wires added analytically as dense steel cylinders, then C-arm style image processing on the CPU.
+// Live fluoroscopy (owner request): startLive() / stopLive(), smaller pictures one after the other, processed in a worker.
 // All positions are in the ELBOW frame (rig.json model frame, metres).
 import * as THREE from 'three';
+import { decode, Developer, L_MAX, M_MAX } from './develop.js';
 
 const SIZE = 512;        // image resolution
 const STRIPS = 8;        // rendered in strips over several frames (keeps the headset smooth)
-const L_MAX = 10;        // range of the encoded tissue line integral
-const M_MAX = 8;         // range of the encoded metal line integral
+const LIVE = 320;         // live fluoroscopy: smaller pictures, softer than a single shot (as on a real C-arm) but quick
 const MAX_CYL = 8;
 
 const vertexShader = /* glsl */`
@@ -133,32 +134,10 @@ const fragmentShader = /* glsl */`
   }
 `;
 
-function boxBlur(src, dst, tmp, w, h, r) {
-  // separable box blur with clamped edges
-  const inv = 1 / (2 * r + 1);
-  for (let y = 0; y < h; y++) {
-    const row = y * w;
-    let acc = 0;
-    for (let i = -r; i <= r; i++) acc += src[row + Math.min(w - 1, Math.max(0, i))];
-    for (let x = 0; x < w; x++) {
-      tmp[row + x] = acc * inv;
-      acc += src[row + Math.min(w - 1, x + r + 1)] - src[row + Math.max(0, x - r)];
-    }
-  }
-  for (let x = 0; x < w; x++) {
-    let acc = 0;
-    for (let i = -r; i <= r; i++) acc += tmp[Math.min(h - 1, Math.max(0, i)) * w + x];
-    for (let y = 0; y < h; y++) {
-      dst[y * w + x] = acc * inv;
-      acc += tmp[Math.min(h - 1, y + r + 1) * w + x] - tmp[Math.max(0, y - r) * w + x];
-    }
-  }
-}
-
 export class DRR {
   /** hdr: public/volume/elbow.json; bones: { humerus, ulna, radius } Uint8Arrays (x fastest) */
   constructor(renderer, hdr, bones) {
-    this.renderer = renderer;
+    this.renderer = renderer; this.voxel = hdr.spacingMm / 1000;
     const sp = hdr.spacingMm / 1000, so = hdr.soft, B = ['humerus', 'ulna', 'radius'].map(k => hdr.bones[k]);
     const tex = (data, dims) => {
       const vol = new THREE.Data3DTexture(data, ...dims);
@@ -182,7 +161,7 @@ export class DRR {
       uDetC: { value: new THREE.Vector3() },
       uDetU: { value: new THREE.Vector3() },
       uDetV: { value: new THREE.Vector3() },
-      uStep: { value: sp * 0.5 },
+      uStep: { value: sp },
       uMuW: { value: 20.0 },     // 0.02 per mm, as the hip simulator
       uBoneGain: { value: 4.0 }, // hip simulator uses 3; children are imaged at lower kV, so bone stands out more
       uNCyl: { value: 0 },
@@ -205,17 +184,16 @@ export class DRR {
       minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
     });
     this.pixels = new Uint8Array(SIZE * SIZE * 4);
+    this.rtLive = new THREE.WebGLRenderTarget(LIVE, LIVE, {
+      depthBuffer: false, stencilBuffer: false, type: THREE.UnsignedByteType,
+      minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+    });
     // stored shots: 'live' = newest, 'saved' = the one before (raw line integrals, so Invert can redo both)
     this.shots = {};
     for (const v of ['live', 'saved']) this.shots[v] = { L: new Float32Array(SIZE * SIZE), M: new Float32Array(SIZE * SIZE), info: {}, time: null, has: false };
-    this.A = new Float32Array(SIZE * SIZE);
-    this.B = new Float32Array(SIZE * SIZE);
-    this.T = new Float32Array(SIZE * SIZE);
-    this.noise = new Float32Array(SIZE * SIZE * 2);
-    for (let i = 0; i < this.noise.length; i++) {
-      this.noise[i] = Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random());
-    }
-    // two screens like a C-arm monitor: 'live' = newest shot, 'saved' = the shot before it
+    this.dev = new Developer(SIZE);
+    // two screens like a C-arm monitor: 'live' = newest shot, 'saved' = the shot before it; AP + lateral together: 'live' = AP, 'saved' = lateral
+    this.both = false;
     this.canvases = {};
     for (const v of ['live', 'saved']) {
       const c = document.createElement('canvas');
@@ -225,6 +203,11 @@ export class DRR {
       this.canvases[v] = c;
     }
     this.job = null;
+    this.live = null;    // fluoroscopy on: { next, both, i }
+    this.sent = 0;       // live pictures on their way (read-back + worker)
+    this.pool = [];      // their buffers, used again
+    this.slow = 1;       // 2, 4 = live X-ray takes fewer pictures per second, because the view was not smooth
+    this.gap = { still: 0, live: 0, t: 0 }; // mean time between two frames (ms)
     // tuned to the owner's real paediatric C-arm images (Jones view and lateral): thickness gradient kept,
     // glare round the limb, soft, low bone contrast, grain
     this.params = { target: 0.45, ref: 0.35, glare: 0.1, glareR: 25, blur: 1, sharp: 1.2, sharpR: 3, gamma: 1.1, white: 0.96, noise: 0.03, steel: 1.6 };
@@ -240,9 +223,25 @@ export class DRR {
     u.uSoft.value.image.data.set(soft); u.uSoft.value.needsUpdate = true;
   }
 
-  /** Start a shot. geom = {src, det, U, V} (Vector3, elbow frame, m); wires = [{a, b, r}] (m); info for the overlay. */
-  shoot(geom, wires = [], info = {}) {
+  /** Start X-rays. views = [{ geom: {src, det, U, V} (Vector3, elbow frame, m), info for the overlay }]: one = the newest screen (the old
+   *  picture moves to the other one, unless keep); two = both screens, shown at the same moment. wires = [{a, b, r}] (m) */
+  shoot(views, wires = [], keep = false) {
+    this.job = { views, wires, keep, i: 0, strip: 0, size: SIZE, rt: this.rt, strips: this.renderer.xr.isPresenting ? 16 : STRIPS };
+  }
+
+  /** Fluoroscopy on. next(i) = { geom, info, wires, screen } for picture number i, asked when it is taken. both = AP and lateral in turn */
+  startLive(both, next) {
+    const S = this.shots;
+    if (!both && S.live.has) { [S.saved, S.live] = [S.live, S.saved]; S.live.has = false; this.process('saved'); } // the last picture moves to the other screen
+    this.both = both; this.live = { next, both, i: 0 }; this.gap.live = 0;
+  }
+  stopLive() { this.live = null; if (this.job?.live) this.job = null; }
+
+  get busy() { return !!this.job; }
+
+  expose(geom, wires, step) {
     const u = this.uniforms;
+    u.uStep.value = step;
     u.uSrc.value.copy(geom.src);
     u.uDetC.value.copy(geom.det);
     u.uDetU.value.copy(geom.U);
@@ -253,53 +252,83 @@ export class DRR {
       u.uCylA.value[i].copy(c.a); u.uCylB.value[i].copy(c.b);
       u.uCylR.value[i] = c.r; u.uCylMu.value[i] = c.mu ?? 2000; // steel, per metre
     });
-    this.job = { info, strip: 0, strips: this.renderer.xr.isPresenting ? 16 : STRIPS };
   }
 
-  get busy() { return !!this.job; }
+  /** the next live picture, or null: fluoroscopy off, or two are still on their way */
+  nextLive() {
+    const l = this.live; if (!l || this.sent > 1) return null;
+    const g = this.gap;
+    if (g.live && l.i % 8 === 7) { if (g.still && g.live > 1.25 * g.still + 1 && this.slow < 4) this.slow *= 2; g.live = 0; } // not smooth: fewer pictures
+    return { ...l.next(l.i++), live: l, strip: 0, size: LIVE, rt: this.rtLive, strips: (this.renderer.xr.isPresenting ? 8 : 4) / (l.both ? 2 : 1) * this.slow };
+  }
 
   /** Call once per frame. Renders one strip; the last strip triggers image processing. */
   tick() {
-    const job = this.job;
+    const now = performance.now(), g = this.gap, dt = now - g.t; g.t = now;
+    if (dt < 200 && (this.live || !this.job)) { const k = this.live ? 'live' : 'still'; g[k] = g[k] ? g[k] + (dt - g[k]) * 0.05 : dt; }
+    const job = this.job || (this.job = this.nextLive());
     if (!job) return;
+    if (!job.strip) { const v = job.live ? job : job.views[job.i]; this.expose(v.geom, job.wires, this.voxel * (job.live ? 1 : 0.5)); }
     const r = this.renderer;
     const xrOn = r.xr.enabled;
     const prev = r.getRenderTarget();
     r.xr.enabled = false;
-    const h = SIZE / job.strips;
-    this.rt.scissorTest = true;
-    this.rt.scissor.set(0, job.strip * h, SIZE, h);
-    r.setRenderTarget(this.rt);
+    const h = job.size / job.strips;
+    job.rt.scissorTest = true;
+    job.rt.scissor.set(0, job.strip * h, job.size, h);
+    r.setRenderTarget(job.rt);
     r.render(this.scene, this.cam);
     r.setRenderTarget(prev);
     r.xr.enabled = xrOn;
     job.strip++;
     if (job.strip < job.strips) return;
+    if (job.live) { this.job = null; this.sendLive(job); return; }
     r.readRenderTargetPixels(this.rt, 0, 0, SIZE, SIZE, this.pixels);
-    this.job = null;
-    // the old live shot moves to the 'saved' screen
-    const S = this.shots, old = S.saved;
-    S.saved = S.live; S.live = old;
-    const sh = S.live, W = SIZE, px = this.pixels, scale = L_MAX / 65535;
-    for (let y = 0; y < W; y++) {
-      const src = (W - 1 - y) * W; // read-back row 0 is the bottom of the image
-      for (let x = 0; x < W; x++) {
-        const i = (src + x) * 4;
-        sh.L[y * W + x] = (px[i] * 256 + px[i + 1]) * scale;
-        sh.M[y * W + x] = px[i + 2] / 255 * M_MAX;
-      }
-    }
-    sh.time = new Date(); sh.info = job.info; sh.has = true;
+    const S = this.shots, two = job.views.length > 1;
+    if (!two && !job.keep) [S.saved, S.live] = [S.live, S.saved]; // the old live shot moves to the 'saved' screen
+    const sh = job.i ? S.saved : S.live;
+    decode(this.pixels, SIZE, sh.L, sh.M);
+    sh.time = new Date(); sh.info = job.views[job.i].info; sh.has = true;
+    if (++job.i < job.views.length) { job.strip = 0; return; } // AP is ready: now the lateral, then show both
+    this.job = null; this.both = this.live ? this.live.both : two;
     this.reprocess();
     if (this.onImage) this.onImage();
   }
 
-  /** Re-run the image processing on both screens (e.g. after Invert). */
-  reprocess() { for (const v of ['live', 'saved']) this.process(v); }
+  /** a live picture: read back without waiting, process it in the worker, show it */
+  sendLive(job) {
+    const W = LIVE, buf = this.pool.pop() || new Uint8Array(W * W * 4);
+    this.sent++;
+    this.renderer.readRenderTargetPixelsAsync(job.rt, 0, 0, W, W, buf).then(() => this.inWorker({ px: buf, W, P: this.params, invert: this.invert })).then(({ bmp, px }) => {
+      this.pool.push(px);
+      if (this.live === job.live) { // still on
+        const ctx = this.canvases[job.screen].getContext('2d');
+        ctx.drawImage(bmp, 0, 0, SIZE, SIZE);
+        this.drawOverlay(ctx, { info: job.info, time: new Date() });
+        if (this.onImage) this.onImage();
+      }
+      bmp.close();
+    }).catch(e => { if (!this.failed) console.error('live X-ray', e); this.failed = true; }).finally(() => { this.sent--; });
+  }
+  async inWorker(m) {
+    if (this.worker === undefined) {
+      try { this.worker = new Worker(new URL('./xrayworker.js', import.meta.url), { type: 'module' }); } catch (e) { this.worker = null; }
+      this.wait = [];
+      if (this.worker) {
+        this.worker.onmessage = e => this.wait.shift().ok(e.data);
+        this.worker.onerror = e => { this.worker = null; for (const w of this.wait.splice(0)) w.no(new Error(e.message || 'worker')); }; // from now on without it
+      }
+    }
+    if (!this.worker) return { bmp: await (await import('./xrayworker.js')).picture(m), px: m.px }; // no worker in this browser
+    return new Promise((ok, no) => { this.wait.push({ ok, no }); this.worker.postMessage(m, [m.px.buffer]); });
+  }
+
+  /** Re-run the image processing on both screens (e.g. after Invert); a screen with live X-ray changes by itself. */
+  reprocess() { for (const v of ['live', 'saved']) if (!this.live || (v === 'saved' && !this.live.both)) this.process(v); }
 
   /** Black screens (another elbow: the old images do not belong to it). */
   clear() {
-    this.job = null;
+    this.stopLive(); this.job = null;
     for (const v of ['live', 'saved']) {
       this.shots[v].has = false;
       const g = this.canvases[v].getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, SIZE, SIZE);
@@ -309,55 +338,8 @@ export class DRR {
   process(view) {
     const sh = this.shots[view];
     if (!sh.has) return;
-    const W = SIZE, N = W * W, L = sh.L, Mt = sh.M, A = this.A, B = this.B, T = this.T, P = this.params;
-    // 1. unsharpness (focal spot + image intensifier)
-    A.set(L);
-    for (let k = 0; k < 2 && P.blur > 0; k++) { boxBlur(A, B, T, W, W, P.blur); A.set(B); }
-    // 2. automatic exposure (like the dose control): the thinner tissue in the centre of the field (P.ref quantile)
-    //    gets brightness P.target, so thick parts (arm + forearm overlap on the Jones view) go dark
-    const R = W / 2, Rc2 = (R * 0.5) ** 2;
-    const samples = [];
-    for (let y = 0; y < W; y += 3) for (let x = 0; x < W; x += 3) {
-      const dx = x - R + 0.5, dy = y - R + 0.5, i = y * W + x;
-      if (dx * dx + dy * dy < Rc2 && Mt[i] < 0.05 && A[i] > 0.05) samples.push(A[i]);
-    }
-    samples.sort((a, b) => a - b);
-    const Lc = samples.length ? samples[Math.floor(samples.length * P.ref)] : 1;
-    const c = -Math.log(P.target) / Math.max(0.2, Lc);
-    // 3. X-ray intensity reaching the intensifier (tissue and steel)
-    for (let i = 0; i < N; i++) A[i] = Math.exp(-c * A[i] - P.steel * Mt[i]);
-    // 4. veiling glare: light spreads inside the intensifier, so tissue next to air is washed out
-    if (P.glare > 0) {
-      boxBlur(A, B, T, W, W, P.glareR);
-      boxBlur(B, T, this.L2 || (this.L2 = new Float32Array(N)), W, W, P.glareR);
-      for (let i = 0; i < N; i++) A[i] = (1 - P.glare) * A[i] + P.glare * T[i];
-    }
-    // 5. mild edge enhancement
-    boxBlur(A, B, T, W, W, P.sharpR);
-    for (let i = 0; i < N; i++) A[i] = A[i] + P.sharp * (A[i] - B[i]);
-    // 6. display
     const ctx = this.canvases[view].getContext('2d');
-    const img = ctx.createImageData(W, W);
-    const d = img.data;
-    const noff = Math.floor(Math.random() * N);
-    for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) {
-      const i = y * W + x;
-      const dx = x - R + 0.5, dy = y - R + 0.5;
-      const rr = Math.sqrt(dx * dx + dy * dy) / R;
-      let g = 0;
-      if (rr < 1) {
-        g = Math.pow(Math.max(0, A[i]), P.gamma) * P.white;   // air = P.white
-        g += P.noise * (0.6 + 0.8 * (1 - g)) * this.noise[noff + i]; // fewer photons in dark areas = more grain
-        g *= 1 - 0.12 * rr * rr;               // intensifier vignetting
-        if (this.invert) g = 1 - g;
-        g *= Math.min(1, (1 - rr) * R / 3.5);  // soft field edge
-        g = g < 0 ? 0 : g > 1 ? 1 : g;
-      }
-      const v = Math.round(g * 255);
-      const o = i * 4;
-      d[o] = v; d[o + 1] = v; d[o + 2] = v; d[o + 3] = 255;
-    }
-    ctx.putImageData(img, 0, 0);
+    ctx.putImageData(new ImageData(this.dev.run(sh.L, sh.M, this.params, this.invert), SIZE, SIZE), 0, 0);
     this.drawOverlay(ctx, sh);
   }
 
@@ -374,6 +356,11 @@ export class DRR {
     ctx.textBaseline = 'bottom'; ctx.textAlign = 'left';
     ctx.fillText('52 kV  0.8 mA', 14, W - 12);
     if (info.count) ctx.fillText(`#${info.count}`, 14, W - 34);
+    if (info.live) { // fluoroscopy on: red dot
+      ctx.fillStyle = '#ff4a3a'; ctx.beginPath(); ctx.arc(24, 58, 9, 0, 7); ctx.fill();
+      ctx.font = '700 24px system-ui, sans-serif'; ctx.textBaseline = 'middle'; ctx.fillText('LIVE', 42, 59);
+      ctx.fillStyle = '#ffd770'; ctx.font = '500 18px system-ui, sans-serif'; ctx.textBaseline = 'bottom';
+    }
     ctx.textAlign = 'right';
     ctx.fillText(sh.time.toTimeString().slice(0, 8), W - 14, W - 12);
   }

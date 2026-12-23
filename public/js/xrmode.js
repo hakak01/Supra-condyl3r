@@ -15,8 +15,9 @@ import { rods, saveRods, otherHand, rodReady, rodPose, rodLen, rodSummary } from
 import { poseElbow, poseAxes } from './carm.js';
 import { solveBox, sameCorner } from './boxmath.js';
 import { TakeOut } from './takeout.js';
+import { Mover } from './uimove.js';
 
-const BOX_KEY = 'box3D', FIT_KEY = { lat: 'boxFit', ap: 'boxFitAP' }, HAND_KEY = 'supracondylar.wireHand';
+const BOX_KEY = 'box3D', FIT_KEY = { lat: 'boxFit', ap: 'boxFitAP' }, HAND_KEY = 'supracondylar.wireHand', PLACE_KEY = 'supracondylar.places';
 const CORNERS = ['FRONT-LEFT, TOP', 'FRONT-RIGHT, TOP', 'BACK-LEFT, BOTTOM'];
 const DRILL_MM_S = 8;           // speed forward (trigger held) and backward (B / Y held)
 const NERVE_WARN_MM = 5;        // warning buzz when the wire tip is this close to the ulnar nerve
@@ -30,6 +31,7 @@ const FORE_MM = 90, FORE_FROM = 70, FORE_TO = 270; // grip within 9 cm of the fo
 const FORE_OUT = 45;            // bones out in the room: ulna and radius further than this (mm) from the elbow = bend / turn; the rest = carry
 const SAME_MM = 40;             // bones out: a free wire keeps its place on the arm while the rod line moves less than this
 const SEE_DEG = 45, SEE_M = 2;  // bones out: X-ray screen further off than this from where you look = it comes to you when you shoot
+const HOLD_LIVE_MS = 400;       // X (A) held longer than this = live X-ray until it is let go (as a foot pedal)
 const NO_FIT = { x: 0, y: 0, z: 0, yaw: 0, tilt: 0, flip: false };
 
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } };
@@ -37,7 +39,7 @@ const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 const wrap = (t, n) => { const out = ['']; for (const w of t.split(' ')) { if ((out.at(-1) + ' ' + w).trim().length > n) out.push(w); else out[out.length - 1] = (out.at(-1) + ' ' + w).trim(); } return out; };
 
 export function setupMR(app) {
-  const { renderer, scene, camera, elbow, mm, bonesG, bonesRM, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $, setSide, setPose, onTable, motion, moveElbow, elbowStuck, rotName } = app;
+  const { renderer, scene, camera, elbow, mm, bonesG, bonesRM, meshes, logic, skinRM, ctx, state, refreshUI, drawWires, monitor, SH, LA, PO, $, setSide, setPose, setLive, onTable, motion, moveElbow, elbowStuck, rotName } = app;
   const isoM = ctx.iso.clone().multiplyScalar(0.001); // isocentre in the elbow group (metres)
   const D2R = THREE.MathUtils.degToRad;
 
@@ -65,7 +67,7 @@ export function setupMR(app) {
   const ctrls = [0, 1].map(i => {
     const ctrl = renderer.xr.getController(i), grip = renderer.xr.getControllerGrip(i);
     const ray = new THREE.Line(rayGeo, rayMat); ray.visible = false; ctrl.add(ray);
-    const s = { i, ctrl, grip, ray, source: null, hit: null, panel: null, prev: [], edge: [] };
+    const s = { i, ctrl, grip, ray, source: null, hit: null, panel: null, bar: null, prev: [], edge: [] };
     ctrl.addEventListener('connected', e => { s.source = e.data; });
     ctrl.addEventListener('disconnected', () => { s.source = null; });
     ctrl.addEventListener('selectstart', () => onSelect(s));
@@ -171,7 +173,7 @@ export function setupMR(app) {
   const boxSay = (m, bad = false) => { mr.boxMsg = m; mr.boxBad = bad; };
   function openBox() {
     if (!rodReady(wireHand)) { say(needRod()); return; }
-    taken.reset();
+    taken.reset(); setLive(false);
     setPage('box'); mr.corners = []; boxSay(''); drawDots();
     elbow.visible = boxViz.visible = monitor.root.visible = false;
     const head = headPos(); mr.heads = [head]; // the menu goes further away, at eye height: above the sight line to the box
@@ -277,16 +279,25 @@ export function setupMR(app) {
   // ---------- view and page controls ----------
   let lastObl = 30;
   const setObl = a => { $('obl').value = a; $('obl').dispatchEvent(new Event('input')); if (a) lastObl = a; };
-  function cycleView() { // Y: AP -> lateral -> oblique -> AP
-    if (state.view === 90) { $('ap').click(); setObl(lastObl); } else if (state.obl) setObl(0); else $('lat').click();
+  const setAP = () => { $('ap').click(); setObl(0); }, setOblique = () => { $('ap').click(); setObl(lastObl); };
+  function cycleView() { // Y: AP -> lateral -> oblique -> AP + lateral together (the C-arm stays where it is) -> AP
+    if (state.both) setAP(); else if (state.view === 90) setOblique(); else if (state.obl) $('both').click(); else $('lat').click();
   }
   function stepObl(sign) { // thumbstick
-    const a = THREE.MathUtils.clamp((state.view === 90 ? lastObl : state.obl) + 5 * sign, -45, 45);
-    if (state.view === 90) $('ap').click();
+    const a = THREE.MathUtils.clamp((state.view === 90 || state.both ? lastObl : state.obl) + 5 * sign, -45, 45);
+    if (state.view === 90 || state.both) $('ap').click();
     setObl(a);
   }
-  function shoot() {
-    $('shoot').click(); if (!taken.out) return;
+  function shoot() { $('shoot').click(); seeScreen(); } // live on = this stops it
+  const live = () => { setLive(!state.live); if (state.live) seeScreen(); };
+  let pedal = 0; // when X (A) was pressed; -1 = live, until it is let go
+  function shootButton(L, now) {
+    if (L?.edge[4]) { pedal = state.live ? 0 : now; shoot(); } // tap = one picture, or live off
+    else if (pedal && !L?.prev[4]) { if (pedal < 0) setLive(false); pedal = 0; }
+    else if (pedal > 0 && now - pedal > HOLD_LIVE_MS) { pedal = -1; setLive(true); }
+  }
+  function seeScreen() {
+    if (!taken.out) return;
     camera.updateMatrixWorld(); // the bones may be far from the box: the X-ray must be seen
     const to = monitor.root.position.clone().sub(headPos()), off = to.angleTo(camera.getWorldDirection(new THREE.Vector3()));
     if (to.length() > SEE_M || off > D2R(SEE_DEG)) { mr.uiMoved = true; placeUI(true); }
@@ -349,30 +360,38 @@ export function setupMR(app) {
   const EXIT = { weight: 700, color: '#a31616', activeColor: '#c42020' };
   const cap = h => (h === 'right' ? 'Right' : 'Left'), W = () => cap(wireHand), O = () => cap(otherHand(wireHand));
   const face = h => (h === 'right' ? ['A', 'B'] : ['X', 'Y']);
+  const xrays = () => `shots ${state.shots} · live ${$('fluoro').textContent} s`;
+  const viewRow = y => [ // C-arm: which view, and live X-ray
+    ['AP', setAP, () => !state.both && !state.view && !state.obl], ['LATERAL', () => $('lat').click(), () => !state.both && state.view === 90],
+    [() => (state.obl ? `Obl ${state.obl > 0 ? '+' : ''}${state.obl}°` : 'Oblique'), setOblique, () => !state.both && !state.view && !!state.obl],
+    ['AP + LAT', () => $('both').click(), () => state.both], [() => (state.live ? '● LIVE' : 'LIVE'), live, () => state.live, { activeColor: '#c42020', color: '#5a2020' }],
+  ].map(([label, f, active, o], i) => btn(20 + i * 105, y, 100, 54, label, f, { active, size: 20, ...o }));
   const main = [
     T(20, 56, 520, 30, () => wrap(statusText(), 40)[0], { size: 24, weight: 700, color: '#ffe08a' }),
     T(20, 88, 520, 30, () => wrap(statusText(), 40).slice(1).join(' '), { size: 24, weight: 700, color: '#ffe08a' }),
-    T(20, 124, 520, 28, () => `Wires ${logic.wires.length}/4 · passes ${logic.passes} · ${$('viewname').textContent} · shots ${state.shots}`, { size: 22 }),
-    btn(20, 162, 158, 54, () => `Elbow: ${state.side.toUpperCase()}`, changeElbow, { color: '#2d4f80', size: 21 }),
-    btn(186, 162, 158, 54, () => `Position: ${isAP() ? 'AP' : 'LAT'}`, changePose, { color: '#2d4f80', size: 21 }),
-    btn(352, 162, 188, 54, () => `Wire: ${wireHand.toUpperCase()} hand`, () => setWireHand(otherHand(wireHand)), { color: '#2d4f80', size: 21 }),
-    btn(20, 226, 168, 54, 'Calibrate rods', () => { calHand = wireHand; ft.select(calHand); setPage('rod'); }, { size: 21 }),
-    btn(196, 226, 168, 54, () => (box ? 'Re-calibrate box' : 'Calibrate box'), openBox, { size: 20 }),
-    btn(372, 226, 168, 54, 'Move elbow ▸', () => { dropFree(); if (logic.active) say('Leave or withdraw the wire first'); else setPage('move'); }, { size: 21, color: '#2d4f80' }),
-    { type: 'slider', x: 30, y: 326, w: 500, h: 28, label: () => `Skin: ${$('skin').value} · ghost ${Math.round(state.ghost * 100)}%`,
+    T(20, 124, 520, 28, () => `Wires ${logic.wires.length}/4 · passes ${logic.passes} · ${xrays()}`, { size: 22 }),
+    ...viewRow(162),
+    btn(20, 228, 158, 54, () => `Elbow: ${state.side.toUpperCase()}`, changeElbow, { color: '#2d4f80', size: 21 }),
+    btn(186, 228, 158, 54, () => `Position: ${isAP() ? 'AP' : 'LAT'}`, changePose, { color: '#2d4f80', size: 21 }),
+    btn(352, 228, 188, 54, () => `Wire: ${wireHand.toUpperCase()} hand`, () => setWireHand(otherHand(wireHand)), { color: '#2d4f80', size: 21 }),
+    btn(20, 292, 168, 54, 'Calibrate rods', () => { calHand = wireHand; ft.select(calHand); setPage('rod'); }, { size: 21 }),
+    btn(196, 292, 168, 54, () => (box ? 'Re-calibrate box' : 'Calibrate box'), openBox, { size: 20 }),
+    btn(372, 292, 168, 54, 'Move elbow ▸', () => { dropFree(); if (logic.active) say('Leave or withdraw the wire first'); else setPage('move'); }, { size: 21, color: '#2d4f80' }),
+    { type: 'slider', x: 30, y: 392, w: 500, h: 28, label: () => `Skin: ${$('skin').value} · ghost ${Math.round(state.ghost * 100)}%`,
       value: () => state.ghost, onChange: x => { state.ghost = x; setSkin('ghost'); } },
-    btn(20, 374, 165, 52, 'Ulnar nerve', () => $('nerve').click(), { active: () => $('nerve').checked }),
-    btn(197, 374, 165, 52, () => `Wire ${state.wireMm.toFixed(1)} mm`, () => { $('wired').value = state.wireMm === 1.6 ? '2.0' : '1.6'; $('wired').dispatchEvent(new Event('change')); }),
-    btn(374, 374, 165, 52, 'Swap ends', nudge('flip')),
-    T(20, 444, 520, 26, fitText),
-    ...row(474, 50, [['Left', nudge('x', -1)], ['Right', nudge('x', 1)], ['Back', nudge('z', -1)], ['Front', nudge('z', 1)], ['Down', nudge('y', -1)], ['Up', nudge('y', 1)]]),
-    ...row(532, 50, [['↺ 1°', nudge('yaw', 1)], ['↻ 1°', nudge('yaw', -1)], ['Tilt +', nudge('tilt', 1)], ['Tilt −', nudge('tilt', -1)]]),
-    btn(372, 532, 168, 50, 'Reset fit', () => { fit = { ...NO_FIT }; save(FIT_KEY[state.pose], fit); placeElbow(); }, { size: 22 }),
+    btn(20, 440, 122, 52, 'Ulnar nerve', () => $('nerve').click(), { active: () => $('nerve').checked, size: 19 }),
+    btn(152, 440, 122, 52, () => `Wire ${state.wireMm.toFixed(1)} mm`, () => { $('wired').value = state.wireMm === 1.6 ? '2.0' : '1.6'; $('wired').dispatchEvent(new Event('change')); }, { size: 19 }),
+    btn(284, 440, 122, 52, 'Swap ends', nudge('flip'), { size: 19 }),
+    btn(416, 440, 124, 52, 'Screens back', resetPlaces, { size: 17 }),
+    T(20, 510, 520, 26, fitText),
+    ...row(540, 50, [['Left', nudge('x', -1)], ['Right', nudge('x', 1)], ['Back', nudge('z', -1)], ['Front', nudge('z', 1)], ['Down', nudge('y', -1)], ['Up', nudge('y', 1)]]),
+    ...row(598, 50, [['↺ 1°', nudge('yaw', 1)], ['↻ 1°', nudge('yaw', -1)], ['Tilt +', nudge('tilt', 1)], ['Tilt −', nudge('tilt', -1)]]),
+    btn(372, 598, 168, 50, 'Reset fit', () => { fit = { ...NO_FIT }; save(FIT_KEY[state.pose], fit); placeElbow(); }, { size: 22 }),
     ...[() => `${W()}: trigger = forward · hold ${face(wireHand)[1]} = back · ${face(wireHand)[0]} = leave`,
-      () => `${O()}: ${face(otherHand(wireHand))[0]} = shoot · ${face(otherHand(wireHand))[1]} = AP / lateral / oblique`,
-      'stick = oblique angle · grip = skin ghost / full / off', 'Grip at the bone icon (shoulder end) = bones out', 'Grip at the forearm = bend / turn it (also when out)', 'Rice = soft tissue only; bone = buzz + wire lock']
-      .map((label, i) => T(20, 594 + i * 28, 520, 28, label)),
-    btn(20, 770, 520, 74, 'Exit MR', () => exit(), { size: 34, ...EXIT }),
+      () => `${O()}: ${face(otherHand(wireHand))[0]} = shoot, hold = live X-ray · ${face(otherHand(wireHand))[1]} = next view`,
+      () => `${O()}: stick = oblique angle · grip = change skin`, 'Blue bar + hold trigger = move screen or menu', 'Grip at the bone icon (shoulder end) = bones out', 'Grip at the forearm = bend / turn it (also when out)', 'Rice = soft tissue only; bone = buzz + wire lock']
+      .map((label, i) => T(20, 660 + i * 26, 520, 26, label)),
+    btn(20, 850, 520, 74, 'Exit MR', () => exit(), { size: 34, ...EXIT }),
   ];
   // Move page: elbow flexion and forearm rotation (the same movement as holding the forearm)
   const [fl0, fl1] = motion.m.flexionDeg, [ro0, ro1] = motion.m.rotationDeg;
@@ -384,13 +403,13 @@ export function setupMR(app) {
     ...[0, 30, 90, 130].map((f, i) => setBtn(20 + i * 132, 270, 124, f ? `${f}°` : 'Straight', f, undefined)),
     { type: 'slider', x: 30, y: 400, w: 500, h: 30, label: () => `Forearm: ${rotName(motion.rot)}`, value: () => (motion.rot - ro0) / (ro1 - ro0), onChange: x => moveTo(motion.flex, Math.round(ro0 + x * (ro1 - ro0))) },
     ...[['Supination', ro0], ['Mid-prone', 0], ['Pronation', ro1]].map(([t, r], i) => setBtn(20 + i * 176, 452, 168, t, null, r)),
-    T(20, 540, 520, 30, () => `${$('viewname').textContent} · shots ${state.shots}`, { size: 22 }),
-    btn(20, 580, 255, 58, 'Shoot X-ray', shoot), btn(285, 580, 255, 58, 'AP / lateral / oblique', () => cycleView(), { size: 21 }),
-    btn(20, 770, 255, 74, '◂ Back', () => setPage('main')), btn(285, 770, 255, 74, 'Exit MR', () => exit(), { size: 30, ...EXIT }),
+    T(20, 540, 520, 30, () => `X-ray: ${$('viewname').textContent} · ${xrays()}`, { size: 22 }),
+    ...viewRow(580), btn(20, 646, 520, 58, 'Shoot X-ray', shoot),
+    btn(20, 850, 255, 74, '◂ Back', () => setPage('main')), btn(285, 850, 255, 74, 'Exit MR', () => exit(), { size: 30, ...EXIT }),
   ];
   // Rod page: the knee-tears calibration steps, for the RIGHT or the LEFT rod
   const cv = () => cal().view(), rec = () => cal().isRecording();
-  const bottom = back => [btn(20, 770, 255, 74, '◂ Back', back), btn(285, 770, 255, 74, 'Exit MR', () => exit(), { size: 30, ...EXIT })];
+  const bottom = back => [btn(20, 850, 255, 74, '◂ Back', back), btn(285, 850, 255, 74, 'Exit MR', () => exit(), { size: 30, ...EXIT })];
   const pickRow = y => ['right', 'left'].map((h, i) => btn(20 + i * 265, y, 255, 50, `${h.toUpperCase()} rod`, () => pickRod(h), { active: () => calHand === h, disabled: () => rec() && calHand !== h }));
   const rodPage = [
     ...pickRow(56),
@@ -437,14 +456,31 @@ export function setupMR(app) {
     btn(20, 646, 255, 70, () => `Undo last corner (${face(wireHand)[1]})`, undoCorner, { size: 22, disabled: () => !mr.corners.length }),
     btn(285, 646, 255, 70, () => `Cancel (${face(wireHand)[0]})`, () => closeBox('Box calibration cancelled'), { size: 24 }),
     T(20, 724, 520, 34, () => `Buttons here: use the ${otherHand(wireHand).toUpperCase()} controller, or ${face(wireHand).join(' / ')}`, { size: 21, color: '#8fb0b8' }),
-    btn(20, 770, 520, 74, 'Exit MR', () => exit(), { size: 34, ...EXIT }),
+    btn(20, 850, 520, 74, 'Exit MR', () => exit(), { size: 34, ...EXIT }),
   ];
   const pages = { main, move: movePage, rod: rodPage, tune: tunePage, box: boxPage };
-  const panel = new Panel({ width: 0.56, height: 0.86, items: main, title: 'K-wire trainer · MR' });
+  const panel = new Panel({ width: 0.56, height: 0.94, items: main, title: 'K-wire trainer · MR' });
   const wrist = new Panel({ width: 0.12, height: 0.05, items: [btn(4, 4, 112, 42, 'Exit MR', () => exit(), { size: 22, weight: 700, color: '#a31616' })] });
   wrist.mesh.position.set(0, 0.04, 0.07); wrist.mesh.rotation.x = -1.0; // on the hand without the wire, facing the eyes
   const ui = new THREE.Group(); ui.add(panel.mesh); ui.visible = false; scene.add(ui);
   const panels = s => (s.grip === wrist.mesh.parent ? [panel] : [panel, wrist]).filter(p => p.mesh.parent).map(p => p.mesh);
+
+  // screen and menu can be moved by hand (uimove.js); the places are kept relative to the box, for each elbow side and position
+  const placeKey = () => `${state.side}-${state.pose}`, boxQ = () => new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(box.X, box.U, box.Z));
+  const mover = new Mover({ items: { menu: { root: panel.mesh, height: 0.94 }, screen: { root: monitor.root, height: monitor.height, z: 0.036 } }, head: headPos, pulse,
+    onEnd(name) {
+      if (!box || mr.page === 'box') return;
+      const { root } = mover.items[name], q = boxQ().invert(), all = load(PLACE_KEY, {});
+      all[placeKey()] = { ...all[placeKey()], [name]: { p: root.position.clone().sub(box.C).applyQuaternion(q).toArray(), q: q.multiply(root.quaternion).toArray() } };
+      save(PLACE_KEY, all);
+    } });
+  function ownPlaces() {
+    const mine = load(PLACE_KEY, {})[placeKey()] ?? {}, q = boxQ();
+    for (const [name, { root }] of Object.entries(mover.items)) if (mine[name]) {
+      root.position.fromArray(mine[name].p).applyQuaternion(q).add(box.C); root.quaternion.fromArray(mine[name].q).premultiply(q);
+    }
+  }
+  function resetPlaces() { const all = load(PLACE_KEY, {}); delete all[placeKey()]; save(PLACE_KEY, all); mr.uiMoved = false; placeUI(); say('Screen and menu are back in their usual places'); }
 
   function placeUI(here = false) { // panel beside the proximal end of the box (away from the wire hand), monitor behind it, both facing the trainee; here = in front of you, behind the bones you hold
     const right = (state.side === 'right') !== isAP(); // proximal end on the right
@@ -453,9 +489,9 @@ export function setupMR(app) {
     if (box && !here) {
       const clear = Math.max(0.32, SHOULDER_M + 0.41 - box.len / 2); // small box: beyond the shoulder end and its icon
       const eye = box.C.clone().addScaledVector(box.Z, box.depth / 2 + 0.35).addScaledVector(box.U, 0.55);
-      panel.mesh.position.copy(box.c[0]).addScaledVector(box.X, right ? box.len + clear : -clear).addScaledVector(box.U, 0.32);
+      panel.mesh.position.copy(box.c[0]).addScaledVector(box.X, right ? box.len + clear : -clear).addScaledVector(box.U, 0.36);
       monitor.root.position.copy(box.C).addScaledVector(box.Z, -box.depth / 2 - 0.25).addScaledVector(box.U, isAP() ? 0.23 + isoInBox().u / 1000 : 0.42); // AP position: the X-ray tube is above the elbow, look under it
-      panel.mesh.lookAt(eye); monitor.root.lookAt(eye);
+      panel.mesh.lookAt(eye); monitor.root.lookAt(eye); ownPlaces();
     } else {
       const fwd = camera.getWorldDirection(new THREE.Vector3()); fwd.y = 0; fwd.normalize();
       const side = new THREE.Vector3(-fwd.z, 0, fwd.x);
@@ -468,22 +504,25 @@ export function setupMR(app) {
   const ray = new THREE.Raycaster(); ray.far = 3;
   function updateRays() {
     const busy = mr.page === 'box' || (mr.page === 'main' && logic.active) ? wireC() : rec() ? hand(calHand) : null; // this trigger drills / records a corner / stops the recording: no buttons
+    mover.pointed = new Set();
     for (const s of ctrls) {
       let h = null;
-      if (s.source && s !== busy && !taken.holds(s) && fore?.s !== s) {
+      if (s.source && s !== busy && !taken.holds(s) && fore?.s !== s && !mover.holds(s)) {
         s.ctrl.updateMatrixWorld();
         ray.ray.origin.setFromMatrixPosition(s.ctrl.matrixWorld);
         ray.ray.direction.set(0, 0, -1).transformDirection(s.ctrl.matrixWorld);
-        h = ray.intersectObjects(panels(s), false)[0] || null;
+        h = ray.intersectObjects([...panels(s), ...mover.targets()], false)[0] || null;
       }
-      const p = h ? h.object.userData.panel : null;
+      s.bar = h?.object.userData.mover ?? null; if (s.bar) mover.pointed.add(s.bar);
+      const p = h?.object.userData.panel ?? null;
       if (s.panel && s.panel !== p) s.panel.pointerLeave(s.i);
-      s.panel = p; s.hit = h ? { panel: p, uv: h.uv } : null;
-      s.ray.visible = !!h; if (h) { s.ray.scale.z = h.distance; p.pointerMove(s.i, h.uv); }
+      s.panel = p; s.hit = p ? { panel: p, uv: h.uv } : null;
+      s.ray.visible = !!h; if (h) s.ray.scale.z = h.distance; if (p) p.pointerMove(s.i, h.uv);
     }
   }
   function onSelect(s) {
     if (!mr.active) return;
+    if (mover.press(s, 0)) return;
     if (s.hit) { s.hit.panel.pointerDown(s.i, s.hit.uv); return; }
     if (mr.page === 'rod') { if (s === hand(calHand)) cal().trigger(); return; }
     if (mr.page === 'box') { if (s === wireC()) boxPoint(s); else boxSay(`Use the ${wireHand.toUpperCase()} trigger (the hand with the rod).`, true); }
@@ -512,6 +551,7 @@ export function setupMR(app) {
   }
   function trackWire(dt, now) {
     if (motion.dirty || taken.back) return; // the elbow is moving, or the bones are on their way home
+    if (mover.holds(wireC())) { mr.needOut = true; return; } // the rod hand moves the screen or the menu
     if (taken.holds(wireC())) { dropFree(); mr.needOut = true; return; } // the rod hand carries the bones
     const r = rod(); if (!r || !box || mr.page !== 'main') return;
     const R = r.s, back = !!R.source?.gamepad?.buttons[5]?.pressed; let w = logic.active, changed = false;
@@ -569,7 +609,7 @@ export function setupMR(app) {
     ui.visible = true; loadBox(); setPage(rodReady(wireHand) ? 'main' : 'rod');
   });
   renderer.xr.addEventListener('sessionend', () => {
-    fore = null; motion.settle(); taken.reset(); mr.active = false; setPage('main'); elbow.visible = true;
+    fore = null; motion.settle(); setLive(false); pedal = 0; mover.end(); mover.frame(0, false); taken.reset(); mr.active = false; setPage('main'); elbow.visible = true;
     camera.position.copy(saved.cam); camera.quaternion.copy(saved.camQ); onTable();
     scene.background = saved.bg; ui.visible = false; boxViz.visible = false;
     dispatchEvent(new Event('resize')); refreshUI();
@@ -580,7 +620,7 @@ export function setupMR(app) {
   $('mr').onclick = start;
 
   // grip button down: true = it took hold of something. In the box the icon comes first, out in the room the forearm
-  const grab = s => (taken.out && holdForearm(s)) || (!!box && taken.press(s)) || (!taken.out && holdForearm(s));
+  const grab = s => (taken.out && holdForearm(s)) || (!!box && taken.press(s)) || (!taken.out && holdForearm(s)) || mover.press(s, 1);
   let last = performance.now();
   function frame() {
     const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
@@ -589,13 +629,13 @@ export function setupMR(app) {
     const R = wireC(), L = otherC();
     if (L && wrist.mesh.parent !== L.grip) L.grip.add(wrist.mesh);
     const main = mr.page === 'main';
+    shootButton(main || mr.page === 'move' ? L : null, now);
     if (main || mr.page === 'move') {
       if (L) {
-        if (L.edge[4]) shoot();
         if (L.edge[5]) cycleView();
         if (L.edge[1] && !grab(L)) setSkin(SKIN[(SKIN.indexOf($('skin').value) + 1) % 3]);
         const sx = L.source.gamepad?.axes[2] ?? 0;
-        if (Math.abs(sx) > 0.6 && !taken.holds(L)) { if (now - (L.stickT || 0) > 300) { L.stickT = now; stepObl(Math.sign(sx)); } } else L.stickT = 0;
+        if (Math.abs(sx) > 0.6 && !taken.holds(L) && !mover.holds(L)) { if (now - (L.stickT || 0) > 300) { L.stickT = now; stepObl(Math.sign(sx)); } } else L.stickT = 0;
       }
       if (R?.edge[1]) grab(R);
       if (main && R?.edge[4]) leave(); // B / Y (held) = back: trackWire
@@ -605,7 +645,7 @@ export function setupMR(app) {
     if (fore) moveForearm(); else if (motion.dirty && now - movedAt > 200) motion.settle();
     taken.frame(dt, (main || mr.page === 'move') && !!box, ctrls);
     cal().update(now / 1000);
-    updateRays();
+    updateRays(); mover.frame(dt, true);
     ft.update(dt, mr.page === 'tune');
     drawRods();
     trackWire(dt, now);
@@ -613,5 +653,5 @@ export function setupMR(app) {
   }
 
   return { get active() { return mr.active; }, frame, start, exit, sideChanged: () => { fore = null; taken.reset(); setWireHand(handFor(state.side)); },
-    poseChanged: () => { fore = null; taken.reset(); fit = loadFit(); if (mr.active) { placeElbow(); placeUI(); } }, debug: { mr, taken, get fore() { return fore; }, ctrls, cals, rods, ft, panel, pages, wrist, setPage, get wireHand() { return wireHand; }, get calHand() { return calHand; }, get box() { return box; }, fit: () => fit, topMm, backMm, medMm } };
+    poseChanged: () => { fore = null; taken.reset(); fit = loadFit(); if (mr.active) { placeElbow(); placeUI(); } }, debug: { mr, taken, mover, monitor, get fore() { return fore; }, ctrls, cals, rods, ft, panel, pages, wrist, setPage, get wireHand() { return wireHand; }, get calHand() { return calHand; }, get box() { return box; }, fit: () => fit, topMm, backMm, medMm } };
 }

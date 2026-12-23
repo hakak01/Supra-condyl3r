@@ -20,7 +20,7 @@ import { Mover } from './uimove.js';
 const BOX_KEY = 'box3D', FIT_KEY = { lat: 'boxFit', ap: 'boxFitAP' }, HAND_KEY = 'supracondylar.wireHand', PLACE_KEY = 'supracondylar.places';
 const CORNERS = ['FRONT-LEFT, TOP', 'FRONT-RIGHT, TOP', 'BACK-LEFT, BOTTOM'];
 const DRILL_MM_S = 8;           // speed forward (trigger held) and backward (B / Y held)
-const NERVE_WARN_MM = 5;        // warning buzz when the wire tip is this close to the ulnar nerve
+const NERVE_WARN_MM = 5;        // warning buzz when the wire tip is this close to the ulnar nerve or the brachial artery
 const BACK_MM = 200;            // the rod line is traced from this far behind the tip to find the skin
 const FOLLOW_MM = 0.2, FOLLOW_DEG = 0.2; // a free wire follows the rod when it moves more than this
 const TOP_R_MM = 25;            // skin top = highest lateral skin point within this radius of the isocentre
@@ -379,10 +379,11 @@ export function setupMR(app) {
     btn(372, 292, 168, 54, 'Move elbow ▸', () => { dropFree(); if (logic.active) say('Leave or withdraw the wire first'); else setPage('move'); }, { size: 21, color: '#2d4f80' }),
     { type: 'slider', x: 30, y: 392, w: 500, h: 28, label: () => `Skin: ${$('skin').value} · ghost ${Math.round(state.ghost * 100)}%`,
       value: () => state.ghost, onChange: x => { state.ghost = x; setSkin('ghost'); } },
-    btn(20, 440, 122, 52, 'Ulnar nerve', () => $('nerve').click(), { active: () => $('nerve').checked, size: 19 }),
-    btn(152, 440, 122, 52, () => `Wire ${state.wireMm.toFixed(1)} mm`, () => { $('wired').value = state.wireMm === 1.6 ? '2.0' : '1.6'; $('wired').dispatchEvent(new Event('change')); }, { size: 19 }),
-    btn(284, 440, 122, 52, 'Swap ends', nudge('flip'), { size: 19 }),
-    btn(416, 440, 124, 52, 'Screens back', resetPlaces, { size: 17 }),
+    btn(20, 440, 110, 52, 'Ulnar nerve', () => $('nerve').click(), { active: () => $('nerve').checked, size: 16 }),
+    btn(135, 440, 72, 52, 'Artery', () => $('artery').click(), { active: () => $('artery').checked, activeColor: '#a31616', size: 16 }),
+    btn(212, 440, 110, 52, () => `Wire ${state.wireMm.toFixed(1)} mm`, () => { $('wired').value = state.wireMm === 1.6 ? '2.0' : '1.6'; $('wired').dispatchEvent(new Event('change')); }, { size: 16 }),
+    btn(327, 440, 92, 52, 'Swap ends', nudge('flip'), { size: 16 }),
+    btn(424, 440, 116, 52, 'Screens back', resetPlaces, { size: 16 }),
     T(20, 510, 520, 26, fitText),
     ...row(540, 50, [['Left', nudge('x', -1)], ['Right', nudge('x', 1)], ['Back', nudge('z', -1)], ['Front', nudge('z', 1)], ['Down', nudge('y', -1)], ['Up', nudge('y', 1)]]),
     ...row(598, 50, [['↺ 1°', nudge('yaw', 1)], ['↻ 1°', nudge('yaw', -1)], ['Tilt +', nudge('tilt', 1)], ['Tilt −', nudge('tilt', -1)]]),
@@ -529,9 +530,9 @@ export function setupMR(app) {
   }
 
   // ---------- the wire follows the rod ----------
-  const nerveDist = p => {
-    const nv = ctx.nerveVerts; let best = Infinity;
-    for (let i = 0; i < nv.length; i += 3) {
+  const nerveDist = p => { // nerve or artery, whichever is nearer
+    let best = Infinity;
+    for (const nv of [ctx.nerveVerts, ctx.arteryVerts]) for (let i = 0; i < nv.length; i += 3) {
       const d = (nv[i] - p.x) ** 2 + (nv[i + 1] - p.y) ** 2 + (nv[i + 2] - p.z) ** 2; if (d < best) best = d;
     }
     return Math.sqrt(best);
@@ -589,7 +590,7 @@ export function setupMR(app) {
       mr.key = key; changed = true;
     }
     if ((key === 'drilling' || key === 'start') && (back || trigger(R) > 0.5) && !mr.err && now - mr.lastBuzz > 90) { pulse(R, 0.3, 110); mr.lastBuzz = now; } // steady buzz
-    if (logic.active?.depth > 0 && now - mr.lastWarn > 280 && nerveDist(logic.active.tip) < NERVE_WARN_MM) { pulse(R, 1, 90); mr.lastWarn = now; } // nerve warning
+    if (logic.active?.depth > 0 && now - mr.lastWarn > 280 && nerveDist(logic.active.tip) < NERVE_WARN_MM) { pulse(R, 1, 90); mr.lastWarn = now; } // nerve / artery warning
     if (changed || drilled) refreshUI(); else drawWires();
   }
 

@@ -21,7 +21,7 @@ function about(axis, point, deg) { // rotation about a line
 }
 
 export class ElbowMotion {
-  /** o.rig; o.skin, o.nerve = BufferGeometry in mm (skin at 130 deg, nerve as scanned); o.onMove(), o.onSettle() */
+  /** o.rig; o.skin, o.nerve = BufferGeometry in mm (skin at 130 deg, nerve as scanned); o.artery (artery.js); o.onMove(), o.onSettle() */
   constructor(o) {
     Object.assign(this, o);
     const m = this.m = this.rig.motion, V = a => new THREE.Vector3().fromArray(a);
@@ -77,7 +77,7 @@ export class ElbowMotion {
   }
   update() {
     this.ulna = this.F(this.flex); this.radius = this.ulna.clone().multiply(this.P(this.rot));
-    if (this.ready) this.bendSkin(); this.bendNerve();
+    if (this.ready) this.bendSkin(); this.bendNerve(); this.artery.pose(this.flex);
     this.onMove?.();
   }
   bendSkin() {

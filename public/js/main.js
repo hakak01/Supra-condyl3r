@@ -11,6 +11,7 @@ import { setupMR } from './xrmode.js';
 import { CArmModel, makeRoom } from './theatre.js';
 import { draggable } from './uimove.js';
 import { ElbowMotion, START } from './motion.js';
+import { Artery } from './artery.js';
 
 const MODELS = 'models/elbow/';
 const VOL = 'volume/';
@@ -54,11 +55,11 @@ addEventListener('resize', () => {
 const elbow = new THREE.Group();
 scene.add(elbow);
 const mm = new THREE.Group(); mm.scale.setScalar(0.001); elbow.add(mm); // GLBs are in mm: divide by 1000 once, here
-const bonesG = new THREE.Group(); mm.add(bonesG); // bones, nerve and the wires in bone: in MR they can be taken out of the arm (takeout.js)
+const bonesG = new THREE.Group(); mm.add(bonesG); // bones, nerve, artery and the wires in bone: in MR they can be taken out of the arm (takeout.js)
 const bonesM = new THREE.Group(); bonesM.scale.setScalar(1000); bonesG.add(bonesM); // elbow frame in metres that goes with the bones: C-arm and beam
 
 async function main() {
-  const [rig, hdr, sc] = await Promise.all([MODELS + 'rig.json', VOL + 'elbow.json', MODELS + 'scoring.json'].map(f => fetch(f).then(r => r.json())));
+  const [rig, hdr, sc, art] = await Promise.all([MODELS + 'rig.json', VOL + 'elbow.json', MODELS + 'scoring.json', MODELS + 'artery.json'].map(f => fetch(f).then(r => r.json())));
   const NERVE = 'ulnar_nerve'; // as scanned; motion.js bends it with the elbow
   const loader = new GLTFLoader();
   const bone = new THREE.MeshStandardMaterial({ color: 0xe8dcc0, roughness: 0.6 });
@@ -83,7 +84,9 @@ async function main() {
     if (n === 'skin') meshes[n].renderOrder = 1;
     (n === 'skin' ? mm : bonesG).add(meshes[n]);
   });
-  meshes[NERVE].visible = false; // teaching only (checkbox)
+  const artery = new Artery(art); // brachial artery: not on the X-ray, as in life
+  bonesG.add(meshes.artery = new THREE.Mesh(artery.geometry, new THREE.MeshStandardMaterial({ color: 0xc8161d, roughness: 0.45 })));
+  meshes[NERVE].visible = meshes.artery.visible = false; // teaching only (checkboxes)
 
   const iso = new THREE.Vector3().fromArray(hdr.isocentreMm).multiplyScalar(0.001);
   const frame = viewFrame(rig.flexionAxis.direction);
@@ -138,12 +141,12 @@ async function main() {
   const ctx = {
     fpP: new THREE.Vector3().fromArray(fp.point), fpN: new THREE.Vector3().fromArray(fp.normal).normalize(),
     lat: new THREE.Vector3().fromArray(sc.fractureSection.axis).normalize(), sec: sc.fractureSection, widthMm: rig.fractureWidthMm,
-    iso: new THREE.Vector3().fromArray(hdr.isocentreMm), nerve: new RayModel([{ name: 'nerve', geometry: nerveGeo }]), nerveVerts,
+    iso: new THREE.Vector3().fromArray(hdr.isocentreMm), nerve: new RayModel([{ name: 'nerve', geometry: nerveGeo }]), nerveVerts, arteryVerts: artery.verts,
   };
   // ---------- elbow movement (motion.js): flexion, pronation / supination ----------
   const softSize = hdr.soft.dims[0] * hdr.soft.dims[1] * hdr.soft.dims[2];
   for (const n of rig.forearmParts) meshes[n].matrixAutoUpdate = false;
-  const motion = new ElbowMotion({ rig, skin: mmGeo('skin'), nerve: nerveGeo,
+  const motion = new ElbowMotion({ rig, skin: mmGeo('skin'), nerve: nerveGeo, artery,
     onMove() {
       const now = { ulna: this.ulna, radius: this.radius };
       for (const n of rig.forearmParts) { meshes[n].matrix.copy(now[n]); meshes[n].updateMatrixWorld(true); bonesRM.move(n, now[n]); }
@@ -292,6 +295,7 @@ async function main() {
   };
   $('wired').onchange = e => { state.wireMm = +e.target.value; if (logic.active && !logic.active.locked) logic.active.diam = state.wireMm; refreshUI(); };
   $('nerve').onchange = e => { meshes[NERVE].visible = e.target.checked; };
+  $('artery').onchange = e => { meshes.artery.visible = e.target.checked; };
   // elbow: the sliders move it live; letting go = done
   for (const id of ['flex', 'rot']) {
     $(id).oninput = () => moveElbow(+$('flex').value, +$('rot').value, false);

@@ -144,3 +144,13 @@ Test: single X-rays identical to before, pixel for pixel; web page desktop + pho
 Not tested on the real headset: smoothness in live. It aims at 9 pictures per second and goes slower by itself if the view stutters. If still not smooth: lower LIVE (320) in drr.js.
 Limits: live pictures are a little softer than shots; the wire shows on X-ray only from the skin inwards, not when held over the arm.
 Next: owner tests live smoothness and the blue bars in the headset, and says if the wire should also show on X-ray when held over the skin.
+
+## Brachial artery (owner request)
+Done: red artery, medial in the arm (in front of the ulnar nerve), midline at the elbow, divides at the radial neck; the first 25 mm of the radial and ulnar arteries. Off at the start, like the nerve.
+Web page: More settings > Show brachial artery. MR menu: "Artery" button. It bends with the elbow, goes with the bones when they are taken out, and is mirrored for the right elbow.
+MR: the warning buzz of the ulnar nerve now also comes when the wire tip is < 5 mm from the artery (also when it is hidden). No buzz on the web page. Not on the X-ray, as in life.
+It is NOT from the scan: drawn from published measurements (sources in tools/build_artery.py), adult distances x 0.6. Normal course, not injured or stretched over the fracture.
+New: tools/build_artery.py (~40 s, after build_poses.py skins), models/elbow/artery.json, js/artery.js. MR menu row: 5 smaller buttons.
+Test: 63 elbow positions: > 2 mm from bone, always under the skin, > 10 mm from the nerve; Quest emulator (left lat, right lat, right AP): button, buzz at < 5 mm only, follows the elbow; old tests (X-ray, screens, bones out): pass. 603 test wires: a straight or backward-aimed lateral wire never gives the artery buzz; only tips out of the FRONT of the bone (30 deg forward) do. Picture: docs/brachial_artery.png.
+Limits: from 30 to 100 deg it lies 1.5-3 mm nearer the humerus than the published value (this skin leaves no more room); above 110 deg there are no published distances, the course there is an estimate; it does not turn with the forearm.
+Not tested on the real headset. Next: owner checks the course, and says if the median nerve is wanted too, or a written warning ("3 mm from the artery") beside the buzz.

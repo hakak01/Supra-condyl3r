@@ -9,13 +9,14 @@ Full spec: SPEC.md. Status: PROGRESS.md.
 
 ## Token rules (strict)
 1. At session start read ONLY: CLAUDE.md, PROGRESS.md, and the SPEC.md section for the current phase.
-2. Never open .stl, .glb, .bin, .raw, .png or other binary files. Write a small script that prints a summary instead.
+2. Never open .stl, .glb, .bin, .raw or other non-picture binary files. Write a small script that prints a summary instead.
 3. Never print whole files. Use grep / line ranges. Edit with small diffs.
 4. Do not refactor working code. Do not add features not in SPEC.md.
 5. Do one phase per session. Stop when its checklist is done.
 6. Reuse, don't rewrite: if a module exists in another of the owner's repos (named in the prompt), find it with grep and copy it.
 7. Heavy geometry work happens offline in Python (tools/), never in the browser.
 8. At session end: update PROGRESS.md (done / next / problems, max 15 lines), update this file only if a rule changed, commit, push.
+9. Accuracy comes first. Look at pictures and screenshots whenever they help, and check them with measurements.
 
 ## Stack
 - Plain Three.js + WebXR via import map. No bundler, no npm build. Static site on GitHub Pages.
